@@ -80,12 +80,20 @@ func TestSendRequestPrivateTargets(t *testing.T) {
 		t.Fatalf("expected ErrUnsafeTarget for private target, got %v", err)
 	}
 
-	// With allow_private set, private targets are proxied.
-	allowed := NewService(nil, Config{})
-	response, err := allowed.SendRequest(context.Background(), ProxyRequest{
+	// Unauthenticated callers cannot bypass private-target blocking via allow_private.
+	if _, err := blocked.SendRequest(context.Background(), ProxyRequest{
 		Method:       "GET",
 		URL:          server.URL,
 		AllowPrivate: true,
+	}); !errors.Is(err, ErrUnsafeTarget) {
+		t.Fatalf("expected anonymous allow_private to be ignored, got %v", err)
+	}
+
+	// With server AllowPrivate enabled, private targets are proxied.
+	allowed := NewService(nil, Config{AllowPrivate: true})
+	response, err := allowed.SendRequest(context.Background(), ProxyRequest{
+		Method: "GET",
+		URL:    server.URL,
 	})
 	if err != nil {
 		t.Fatalf("expected private target to be allowed: %v", err)
@@ -154,5 +162,33 @@ func TestGeneratePayloadsCountClamped(t *testing.T) {
 	}
 	if len(response.Examples) > 8 {
 		t.Fatalf("count must be clamped to 8, got %d", len(response.Examples))
+	}
+}
+
+func TestSendRequestRedirectToPrivateBlocked(t *testing.T) {
+	// Public-looking server that redirects to cloud metadata: redirect target is private,
+	// and even when AllowPrivate=true metadata must remain blocked.
+	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://169.254.169.254/latest/meta-data/", http.StatusFound)
+	}))
+	defer redirector.Close()
+
+	svc := NewService(nil, Config{AllowPrivate: true})
+	_, err := svc.SendRequest(context.Background(), ProxyRequest{Method: "GET", URL: redirector.URL})
+	if !errors.Is(err, ErrUnsafeTarget) {
+		t.Fatalf("expected redirect to metadata to be blocked, got %v", err)
+	}
+}
+
+func TestSendRequestAuthenticatedUserPrivateOptIn(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("local-ok"))
+	}))
+	defer server.Close()
+
+	svc := NewService(nil, Config{AllowPrivate: false})
+	// Anonymous with allow_private is blocked even when server AllowPrivate=false.
+	if _, err := svc.SendRequest(context.Background(), ProxyRequest{URL: server.URL, AllowPrivate: true}); !errors.Is(err, ErrUnsafeTarget) {
+		t.Fatalf("anonymous allow_private must be blocked, got %v", err)
 	}
 }

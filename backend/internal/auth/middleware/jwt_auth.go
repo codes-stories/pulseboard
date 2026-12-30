@@ -56,6 +56,35 @@ func RequireUser(jwtSecret string) Middleware {
 	}
 }
 
+// OptionalUser resolves a valid user access token if present and attaches the
+// identity to the context. Missing or invalid tokens leave the request anonymous
+// (callers must explicitly enforce authentication where required).
+func OptionalUser(jwtSecret string) Middleware {
+	if strings.TrimSpace(jwtSecret) == "" {
+		return nil
+	}
+
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			token := bearerToken(r.Header.Get("Authorization"))
+			if token == "" {
+				next.ServeHTTP(w, r)
+				return
+			}
+			claims, err := verifyAccessToken(token, jwtSecret)
+			if err == nil && strings.TrimSpace(claims.Subject) != "" {
+				ctx := context.WithValue(r.Context(), ctxKeyUser, AuthenticatedUser{
+					ID:    claims.Subject,
+					Email: claims.Email,
+					Name:  claims.Name,
+				})
+				r = r.WithContext(ctx)
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
 func verifyAccessToken(token, secret string) (*accessTokenClaims, error) {
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {

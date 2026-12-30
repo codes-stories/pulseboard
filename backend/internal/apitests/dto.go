@@ -20,6 +20,7 @@ type ProxyResponse struct {
 	Headers    map[string]string `json:"headers"`
 	Body       string            `json:"body"`
 	DurationMS int64             `json:"duration_ms"`
+	Truncated  bool              `json:"truncated,omitempty"`
 }
 
 type PayloadRequest struct {

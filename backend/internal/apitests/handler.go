@@ -243,7 +243,7 @@ func writeServiceError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, ErrInvalidInput):
 		writeError(w, http.StatusBadRequest, err.Error())
-	case errors.Is(err, ErrTestNotFound):
+	case errors.Is(err, ErrTestNotFound), errors.Is(err, ErrCollectionNotFound), errors.Is(err, ErrCollectionItemNotFound):
 		writeError(w, http.StatusNotFound, err.Error())
 	default:
 		writeError(w, http.StatusInternalServerError, "internal server error")

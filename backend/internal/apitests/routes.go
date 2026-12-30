@@ -2,18 +2,62 @@ package apitests
 
 import (
 	"net/http"
+	"time"
 
 	"github.com/go-chi/chi/v5"
+
+	authmw "github.com/gaurav/pulseboard/internal/auth/middleware"
 )
 
-// ToolRoutes returns the public API-tester routes (proxy + AI payload
-// generation). They work without authentication so the tester can be used
-// before signing up.
-func (m *Module) ToolRoutes() http.Handler {
+// ToolRoutes returns the API-tester tool routes (proxy + AI payload generation).
+//
+// The proxy endpoint is rate-limited per IP (and per user when authenticated).
+// Anonymous callers can only proxy public targets; private/LAN targets require a
+// valid user token and never permit cloud metadata endpoints.
+func (m *Module) ToolRoutes(jwtSecret string) http.Handler {
 	r := chi.NewRouter()
 
-	r.Post("/proxy", m.handler.Proxy)
-	r.Post("/ai/payload", m.handler.GeneratePayloads)
+	proxyLimiter := authmw.NewMemoryRateLimiter(30, time.Minute)
+	proxyRateLimit := authmw.RateLimit(proxyLimiter, func(r *http.Request) string {
+		if user, ok := authmw.UserFromContext(r.Context()); ok {
+			return "user:" + user.ID
+		}
+		return "ip:" + authmw.ClientIP(r)
+	})
+
+	r.With(
+		optionalAuth(jwtSecret),
+		proxyRateLimit,
+	).Post("/proxy", m.handler.Proxy)
+
+	payloadLimiter := authmw.NewMemoryRateLimiter(20, time.Minute)
+	r.With(authmw.RateLimit(payloadLimiter, nil)).Post("/ai/payload", m.handler.GeneratePayloads)
+
+	return r
+}
+
+func optionalAuth(jwtSecret string) authmw.Middleware {
+	return authmw.OptionalUser(jwtSecret)
+}
+
+// CollectionRoutes returns authenticated collection/item/run endpoints.
+func (m *Module) CollectionRoutes() http.Handler {
+	r := chi.NewRouter()
+
+	r.Get("/", m.handler.ListCollections)
+	r.Post("/", m.handler.CreateCollection)
+
+	r.Route("/{collectionID}", func(r chi.Router) {
+		r.Put("/", m.handler.UpdateCollection)
+		r.Delete("/", m.handler.DeleteCollection)
+		r.Get("/items", m.handler.ListItems)
+		r.Post("/items", m.handler.CreateItem)
+	})
+
+	r.Put("/items/{itemID}", m.handler.UpdateItem)
+	r.Delete("/items/{itemID}", m.handler.DeleteItem)
+	r.Get("/items/{itemID}/runs", m.handler.ListRuns)
+	r.Post("/items/{itemID}/runs", m.handler.RecordRun)
 
 	return r
 }
