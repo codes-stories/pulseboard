@@ -246,6 +246,7 @@ jobs:
   # PR Validation (Branch naming, description)
   # =========================================================================
   pr-validation:
-    name: PR Validation
-    needs: [backend-checks, agent-checks, frontend-checks]
+    if: github.event_name == 'pull_request'
     uses: ./.github/workflows/pr_scope_and_branch_rule.yml
+    permissions:
+      contents: read
