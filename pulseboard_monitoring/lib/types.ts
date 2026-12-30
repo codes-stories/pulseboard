@@ -108,6 +108,7 @@ export interface ProxyResponse {
   headers: Record<string, string>;
   body: string;
   duration_ms: number;
+  truncated?: boolean;
 }
 
 export interface PayloadRequest {
@@ -151,6 +152,55 @@ export interface SaveAPITestRequest {
   response_status?: number;
   response_body?: string;
   response_time_ms?: number;
+}
+
+// ---- API Collections ----
+
+export interface APICollection {
+  id: string;
+  user_id: string;
+  name: string;
+  description: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface APICollectionItem {
+  id: string;
+  collection_id: string;
+  user_id: string;
+  name: string;
+  method: HTTPMethod;
+  url: string;
+  headers: Record<string, string>;
+  body: string;
+  save_payload: boolean;
+  save_responses: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface APICollectionRun {
+  id: string;
+  item_id: string;
+  collection_id: string;
+  user_id: string;
+  method: HTTPMethod;
+  url: string;
+  response_status?: number;
+  response_body: string;
+  response_time_ms?: number;
+  executed_at: string;
+}
+
+export interface SaveCollectionItemRequest {
+  name: string;
+  method: string;
+  url: string;
+  headers?: Record<string, string>;
+  body: string;
+  save_payload?: boolean;
+  save_responses?: boolean;
 }
 
 // ---- Agent Logs ----

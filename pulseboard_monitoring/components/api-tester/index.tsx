@@ -3,10 +3,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { Loader2, PanelLeft, Play, Save, Sparkles, X } from "lucide-react";
+import { Check, Copy, FolderKanban, Link2, Loader2, Lock, PanelLeft, Play, Save, Share2, ShieldCheck, Sparkles, X } from "lucide-react";
 import * as api from "@/lib/api";
 import { ApiError } from "@/lib/api";
-import type { APITest, PayloadExample, ProxyResponse } from "@/lib/types";
+import type { APICollectionItem, APITest, HTTPMethod, PayloadExample, ProxyResponse } from "@/lib/types";
 import { useAuth } from "@/components/auth-provider";
 import type { HistoryEntry, KVRow, RequestState } from "./workspace-types";
 import {
@@ -33,6 +33,50 @@ const STORAGE_RESPONSE_WIDTH = "pb-api-rw";
 const STORAGE_HISTORY_OPEN = "pb-api-historyopen";
 
 type ResponseTab = "body" | "headers" | "cookies" | "raw" | "preview";
+
+function buildProxyRequestForShare(state: RequestState, includeCreds: boolean): Record<string, unknown> {
+  const built = buildProxyRequest(state);
+  const headers: Record<string, string> = {};
+  for (const [key, value] of Object.entries(built.headers)) {
+    if (!includeCreds && /^(authorization|cookie|x-api-key|proxy-authorization)$/i.test(key)) {
+      headers[key] = "<redacted>";
+    } else {
+      headers[key] = value;
+    }
+  }
+  return { method: built.method, url: built.url, headers, body: built.body };
+}
+
+function parseSharedSnapshot(): { request?: RequestState; response?: ProxyResponse } | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const shared = new URLSearchParams(window.location.search).get("shared");
+    if (!shared) return null;
+    const json = decodeURIComponent(escape(window.atob(shared.replace(/-/g, "+").replace(/_/g, "/"))));
+    const decoded = JSON.parse(json) as {
+      request?: { method?: HTTPMethod; url?: string; headers?: Record<string, string>; body?: unknown };
+      response?: ProxyResponse;
+    };
+    const result: { request?: RequestState; response?: ProxyResponse } = {};
+    if (decoded.request?.url) {
+      result.request = {
+        ...defaultRequest,
+        method: decoded.request.method ?? defaultRequest.method,
+        url: decoded.request.url,
+        query: parseQueryIntoParams(decoded.request.url),
+        headers: objectToRows(decoded.request.headers ?? {}),
+        body: {
+          type: typeof decoded.request.body === "string" ? "text" : "json",
+          text: typeof decoded.request.body === "string" ? decoded.request.body : JSON.stringify(decoded.request.body ?? {}, null, 2),
+        },
+      };
+    }
+    if (decoded.response) result.response = decoded.response;
+    return result;
+  } catch {
+    return null;
+  }
+}
 
 function message(error: unknown): string {
   if (error instanceof ApiError) return error.message;
@@ -61,8 +105,9 @@ export function ApiWorkspace() {
   const authenticated = authStatus === "authenticated";
   const queryClient = useQueryClient();
 
-  const [request, setRequest] = useState<RequestState>(defaultRequest);
-  const [response, setResponse] = useState<ProxyResponse | null>(null);
+  const [initialShared] = useState(parseSharedSnapshot);
+  const [request, setRequest] = useState<RequestState>(initialShared?.request ?? defaultRequest);
+  const [response, setResponse] = useState<ProxyResponse | null>(initialShared?.response ?? null);
   const [receivedAt, setReceivedAt] = useState<number | null>(null);
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
@@ -81,6 +126,17 @@ export function ApiWorkspace() {
 
   const [saveOpen, setSaveOpen] = useState(false);
   const [testName, setTestName] = useState("");
+  const [savePayload, setSavePayload] = useState(true);
+  const [saveResponses, setSaveResponses] = useState(true);
+  const [selectedCollectionID, setSelectedCollectionID] = useState("");
+  const [activeItem, setActiveItem] = useState<APICollectionItem | null>(null);
+  const [collectionItems, setCollectionItems] = useState<Record<string, APICollectionItem[]>>({});
+  const [runner, setRunner] = useState<"server" | "local">("server");
+  const [shareOpen, setShareOpen] = useState(false);
+  const [shareIncludeCreds, setShareIncludeCreds] = useState(false);
+  const [shareIncludeResp, setShareIncludeResp] = useState(true);
+  const [shareLink, setShareLink] = useState("");
+  const [copiedShare, setCopiedShare] = useState(false);
   const [aiOpen, setAiOpen] = useState(false);
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
@@ -172,6 +228,17 @@ export function ApiWorkspace() {
           { method: built.method, url: built.url, status: result.status, duration_ms: result.duration_ms, size: byteLength(result.body) },
           current,
         );
+        if (activeItem) {
+          api.recordCollectionRun(activeItem.id, result)
+            .then(() => {
+              if (activeItem.save_responses || saveResponses) {
+                queryClient.invalidateQueries({ queryKey: ["collection-runs", activeItem.id] });
+              }
+            })
+            .catch(() => {
+              // Run recording is best-effort and never blocks the response UI.
+            });
+        }
       } catch (error) {
         if (controller.signal.aborted) {
           setSendError("Request cancelled.");
@@ -186,7 +253,7 @@ export function ApiWorkspace() {
         controllerRef.current = null;
       }
     },
-    [pushHistory],
+    [pushHistory, activeItem, saveResponses, queryClient],
   );
 
   const send = useCallback(() => {
@@ -196,6 +263,38 @@ export function ApiWorkspace() {
   const cancel = useCallback(() => {
     controllerRef.current?.abort();
   }, []);
+
+  const buildCurl = useCallback((state: RequestState, includeSecrets = true): string => {
+    const built = buildProxyRequest(state);
+    const parts = [`curl -i -X ${built.method} '${built.url.replace(/'/g, "'\\''")}'`];
+    for (const [key, value] of Object.entries(built.headers)) {
+      const isSecret = /^(authorization|cookie|x-api-key|proxy-authorization)$/i.test(key);
+      if (!includeSecrets && isSecret) {
+        parts.push(`  -H '${key}: <redacted>'`);
+      } else {
+        parts.push(`  -H '${key}: ${value.replace(/'/g, "'\\''")}'`);
+      }
+    }
+    if (built.body !== undefined) {
+      const raw = typeof built.body === "string" ? built.body : JSON.stringify(built.body);
+      if (raw) parts.push(`  -d '${raw.replace(/'/g, "'\\''")}'`);
+    }
+    return parts.join(" \\\n");
+  }, []);
+
+  const copyText = useCallback((text: string, label: string) => {
+    navigator.clipboard.writeText(text).then(
+      () => toast.success(`${label} copied to clipboard`),
+      () => toast.error("Failed to copy"),
+    );
+  }, []);
+
+  const openShare = useCallback(() => {
+    setShareIncludeResp(Boolean(response));
+    setShareLink("");
+    setCopiedShare(false);
+    setShareOpen(true);
+  }, [response]);
 
   function selectHistory(entry: HistoryEntry) {
     setRequest(structuredClone(entry.request));
@@ -247,11 +346,64 @@ export function ApiWorkspace() {
       if (event.key === "Escape") {
         setAiOpen(false);
         setSaveOpen(false);
+        setShareOpen(false);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [send]);
+
+  const activeItemRunsQuery = useQuery({
+    queryKey: ["collection-runs", activeItem?.id],
+    queryFn: () => api.listCollectionItemRuns(activeItem!.id, 10),
+    enabled: Boolean(activeItem?.id),
+  });
+
+  const collectionsQuery = useQuery({
+    queryKey: ["api-collections"],
+    queryFn: api.listCollections,
+    enabled: authenticated,
+  });
+
+  const createCollectionMutation = useMutation({
+    mutationFn: (name: string) => api.createCollection(name),
+    onSuccess: (c) => {
+      toast.success(`Collection "${c.name}" created`);
+      queryClient.invalidateQueries({ queryKey: ["api-collections"] });
+      setSelectedCollectionID(c.id);
+    },
+    onError: (error) => toast.error(message(error)),
+  });
+
+  const deleteCollectionMutation = useMutation({
+    mutationFn: (id: string) => api.deleteCollection(id),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["api-collections"] });
+      toast.success("Collection deleted");
+    },
+    onError: (error) => toast.error(message(error)),
+  });
+
+  const deleteCollectionItemMutation = useMutation({
+    mutationFn: (itemID: string) => api.deleteCollectionItem(itemID),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["api-collections"] });
+      queryClient.refetchQueries({ queryKey: ["api-collection-items-all"] });
+      setCollectionItems({});
+      setActiveItem(null);
+      toast.success("Request removed from collection");
+    },
+    onError: (error) => toast.error(message(error)),
+  });
+
+  const loadCollectionItems = useCallback(async (collectionID: string) => {
+    try {
+      const items = await api.listCollectionItems(collectionID);
+      setCollectionItems((prev) => ({ ...prev, [collectionID]: items }));
+    } catch (error) {
+      toast.error(message(error));
+    }
+  }, []);
 
   const savedQuery = useQuery({
     queryKey: ["api-tests"],
@@ -260,21 +412,40 @@ export function ApiWorkspace() {
   });
 
   const saveMutation = useMutation({
-    mutationFn: (name: string) =>
-      api.createAPITest({
+    mutationFn: async ({ name, updateExisting }: { name: string; updateExisting?: boolean }) => {
+      const payload = {
         name,
         method: request.method,
         url: request.url,
-        headers: headersObject(request.headers),
-        body: request.body.text,
-        response_status: response?.status,
-        response_body: response?.body ?? "",
-        response_time_ms: response ? Number(response.duration_ms) : undefined,
-      }),
-    onSuccess: () => {
-      toast.success("API test saved");
+        headers: savePayload ? headersObject(request.headers) : {},
+        body: savePayload ? request.body.text : "",
+        save_payload: savePayload,
+        save_responses: saveResponses,
+      };
+      if (updateExisting && activeItem) {
+        return api.updateCollectionItem(activeItem.id, payload);
+      }
+      let colID = selectedCollectionID;
+      if (!colID) {
+        const existing = collectionsQuery.data?.[0];
+        if (existing) {
+          colID = existing.id;
+        } else {
+          const created = await api.createCollection("My API Tests", "Default collection");
+          colID = created.id;
+        }
+      }
+      return api.createCollectionItem(colID, payload);
+    },
+    onSuccess: (item) => {
+      toast.success("Saved to collection");
       setSaveOpen(false);
-      setTestName("");
+      setActiveItem(item);
+      queryClient.invalidateQueries({ queryKey: ["api-collections"] });
+      if (item.collection_id) {
+        setSelectedCollectionID(item.collection_id);
+        void loadCollectionItems(item.collection_id);
+      }
       queryClient.invalidateQueries({ queryKey: ["api-tests"] });
     },
     onError: (error) => toast.error(message(error)),
@@ -288,6 +459,26 @@ export function ApiWorkspace() {
     },
     onError: (error) => toast.error(message(error)),
   });
+
+  function loadCollectionItem(item: APICollectionItem) {
+    setRequest((previous) => ({
+      ...previous,
+      method: item.method,
+      url: item.url,
+      query: parseQueryIntoParams(item.url),
+      pathParams: parsePathParamsFromURL(item.url, previous.pathParams),
+      headers: objectToRows(item.headers),
+      body: { type: isJSON(item.body) ? "json" : "text", text: item.body },
+    }));
+    setActiveItem(item);
+    setSavePayload(item.save_payload);
+    setSaveResponses(item.save_responses);
+    setSelectedCollectionID(item.collection_id);
+    setActiveHistoryId(null);
+    setRequestTab("body");
+    setResponseTab("body");
+    setSendError(null);
+  }
 
   function loadSaved(test: APITest) {
     setRequest((previous) => ({
@@ -374,9 +565,19 @@ export function ApiWorkspace() {
           >
             <PanelLeft className="h-4 w-4" />
           </button>
-          <p className="hidden font-mono text-[0.68rem] font-bold uppercase tracking-[0.14em] text-[color:var(--faint)] md:block">
-            Request workspace
-          </p>
+          <div className="hidden items-center gap-2 md:flex">
+            <FolderKanban className="h-3.5 w-3.5 text-[color:var(--primary)]" />
+            <p className="font-mono text-[0.68rem] font-bold uppercase tracking-[0.14em] text-[color:var(--faint)]">
+              API Studio
+            </p>
+            <span className="studio-badge">beta</span>
+            {activeItem ? (
+              <span className="ml-2 inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 font-sans text-[0.68rem] font-semibold text-emerald-700">
+                Saved: {activeItem.name}
+                <button type="button" className="hover:underline" onClick={() => setActiveItem(null)} title="Detach">×</button>
+              </span>
+            ) : null}
+          </div>
         </div>
 
         <div className="flex items-center gap-1.5">
@@ -396,12 +597,42 @@ export function ApiWorkspace() {
             </button>
 
             {saveOpen ? (
-              <div className="absolute right-0 top-full z-50 mt-1.5 w-72">
+              <div className="absolute right-0 top-full z-50 mt-1.5 w-80">
                 <div className="workspace-panel p-3">
                   {authenticated ? (
                     <>
-                      <p className="text-sm font-bold">Save API test</p>
-                      <p className="mt-1 text-[0.74rem] text-[color:var(--muted)]">Stores the request and last response for replay.</p>
+                      <p className="text-sm font-bold">Save to collection</p>
+                      <p className="mt-1 text-[0.74rem] text-[color:var(--muted)]">Choose exactly what gets persisted for replay.</p>
+
+                      <div className="mt-3 space-y-2 rounded-md border border-[color:var(--border)] bg-[color:var(--card-soft)] p-2.5">
+                        <label className="studio-toggle-row">
+                          <input type="checkbox" checked={savePayload} onChange={(event) => setSavePayload(event.target.checked)} />
+                          <span>
+                            <span className="block text-[0.78rem] font-semibold">Save API payload + data</span>
+                            <span className="block text-[0.68rem] text-[color:var(--faint)]">URL, headers and body</span>
+                          </span>
+                        </label>
+                        <label className="studio-toggle-row">
+                          <input type="checkbox" checked={saveResponses} onChange={(event) => setSaveResponses(event.target.checked)} />
+                          <span>
+                            <span className="block text-[0.78rem] font-semibold">Save API response</span>
+                            <span className="block text-[0.68rem] text-[color:var(--faint)]">Last response + status & time{response ? "" : " (run first)"}</span>
+                          </span>
+                        </label>
+                      </div>
+
+                      <label className="mt-3 block text-[0.7rem] font-semibold uppercase tracking-wider text-[color:var(--faint)]">Target collection</label>
+                      <select
+                        className="select-field mt-1 py-1.5! text-[0.8rem]"
+                        value={selectedCollectionID}
+                        onChange={(event) => setSelectedCollectionID(event.target.value)}
+                      >
+                        <option value="">Auto (default / new collection)</option>
+                        {(collectionsQuery.data ?? []).map((c) => (
+                          <option key={c.id} value={c.id}>{c.name}</option>
+                        ))}
+                      </select>
+
                       <div className="mt-3 flex gap-2">
                         <input
                           className="input-field min-w-0 flex-1 text-[0.82rem]"
@@ -409,19 +640,29 @@ export function ApiWorkspace() {
                           placeholder="Name, e.g. create order"
                           onChange={(event) => setTestName(event.target.value)}
                           onKeyDown={(event) => {
-                            if (event.key === "Enter" && testName.trim()) saveMutation.mutate(testName.trim());
+                            if (event.key === "Enter" && testName.trim()) saveMutation.mutate({ name: testName.trim() });
                           }}
                         />
                         <button
                           className="btn btn-primary shrink-0 text-sm"
                           type="button"
                           disabled={saveMutation.isPending || !testName.trim()}
-                          onClick={() => saveMutation.mutate(testName.trim())}
+                          onClick={() => saveMutation.mutate({ name: testName.trim() })}
                         >
                           {saveMutation.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
                           Save
                         </button>
                       </div>
+                      {activeItem ? (
+                        <button
+                          type="button"
+                          className="btn btn-secondary mt-2 w-full justify-center text-xs"
+                          disabled={saveMutation.isPending}
+                          onClick={() => saveMutation.mutate({ name: activeItem.name, updateExisting: true })}
+                        >
+                          Update existing “{activeItem.name}”
+                        </button>
+                      ) : null}
                       {saveMutation.isError ? <p className="mt-2 text-[0.74rem] text-[color:var(--danger)]">{message(saveMutation.error)}</p> : null}
                     </>
                   ) : (
@@ -456,6 +697,14 @@ export function ApiWorkspace() {
                 onDeleteSaved={(id) => void deleteMutation.mutate(id)}
                 onClearHistory={clearHistory}
                 onCloseMobile={() => setHistoryOpen(false)}
+                collections={collectionsQuery.data ?? []}
+                collectionsLoading={collectionsQuery.isLoading}
+                collectionItems={collectionItems}
+                onCreateCollection={(name) => createCollectionMutation.mutate(name)}
+                onLoadCollectionItems={(id) => void loadCollectionItems(id)}
+                onLoadCollectionItem={loadCollectionItem}
+                onDeleteCollection={(id) => deleteCollectionMutation.mutate(id)}
+                onDeleteCollectionItem={(itemID) => deleteCollectionItemMutation.mutate(itemID)}
               />
             </div>
             <div
@@ -481,6 +730,14 @@ export function ApiWorkspace() {
                 onDeleteSaved={(id) => void deleteMutation.mutate(id)}
                 onClearHistory={clearHistory}
                 onCloseMobile={() => setHistoryOpen(false)}
+                collections={collectionsQuery.data ?? []}
+                collectionsLoading={collectionsQuery.isLoading}
+                collectionItems={collectionItems}
+                onCreateCollection={(name) => createCollectionMutation.mutate(name)}
+                onLoadCollectionItems={(id) => void loadCollectionItems(id)}
+                onLoadCollectionItem={loadCollectionItem}
+                onDeleteCollection={(id) => deleteCollectionMutation.mutate(id)}
+                onDeleteCollectionItem={(itemID) => deleteCollectionItemMutation.mutate(itemID)}
               />
             </aside>
           </>
@@ -500,6 +757,10 @@ export function ApiWorkspace() {
             onSend={() => void send()}
             onCancel={cancel}
             onDismissError={() => setSendError(null)}
+            runner={runner}
+            onRunnerChange={setRunner}
+            onShare={openShare}
+            onCopyCurl={() => copyText(buildCurl(request), "cURL command")}
           />
         </div>
 
@@ -511,6 +772,39 @@ export function ApiWorkspace() {
           className="flex min-h-0 min-w-0 flex-col border-l border-[color:var(--border)] max-lg:min-h-[48vh]"
           style={isWide ? { width: responseWidth } : undefined}
         >
+          {activeItem && activeItem.save_responses ? (
+            <div className="flex max-h-28 shrink-0 flex-col border-b border-[color:var(--border)] bg-[color:var(--card-soft)]">
+              <p className="px-2.5 pt-1.5 text-[0.65rem] font-bold uppercase tracking-wider text-[color:var(--faint)]">
+                Saved runs (with timestamp) — {activeItem.name}
+              </p>
+              <div className="thin-scroll flex gap-1.5 overflow-x-auto px-2.5 py-1.5">
+                {(activeItemRunsQuery.data ?? []).map((run) => (
+                  <button
+                    key={run.id}
+                    type="button"
+                    className="shrink-0 rounded-md border border-[color:var(--border)] bg-[color:var(--card)] px-2 py-1 text-left font-mono text-[0.68rem] hover:border-[color:var(--primary)]"
+                    title="Load this saved run response"
+                    onClick={() => {
+                      setResponse({
+                        status: run.response_status ?? 200,
+                        status_text: `Saved run ${run.response_status ?? 200}`,
+                        headers: {},
+                        body: run.response_body,
+                        duration_ms: run.response_time_ms ?? 0,
+                      });
+                    }}
+                  >
+                    <span className={`font-bold ${run.response_status && run.response_status < 400 ? "text-emerald-600" : "text-amber-600"}`}>{run.response_status ?? "?"}</span>
+                    <span className="ml-1.5 text-[color:var(--muted)]">{new Date(run.executed_at).toLocaleTimeString()}</span>
+                    <span className="ml-1 text-[color:var(--faint)]">{run.response_time_ms ?? 0}ms</span>
+                  </button>
+                ))}
+                {(activeItemRunsQuery.data ?? []).length === 0 ? (
+                  <span className="text-[0.68rem] text-[color:var(--faint)]">Runs recorded automatically after each Send</span>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
           <ResponseViewer
             response={response}
             sending={sending}
@@ -522,6 +816,102 @@ export function ApiWorkspace() {
           />
         </div>
       </div>
+
+      {shareOpen ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div className="drawer-backdrop" onClick={() => setShareOpen(false)} />
+          <div className="workspace-panel relative z-10 w-full max-w-lg shadow-2xl">
+            <div className="workspace-panel-header">
+              <div className="flex items-center gap-2">
+                <Share2 className="h-4 w-4 text-[color:var(--primary)]" />
+                <p className="font-mono text-[0.72rem] font-bold uppercase tracking-wider text-[color:var(--faint)]">Share API request & evidence</p>
+              </div>
+              <button className="icon-btn" type="button" title="Close" onClick={() => setShareOpen(false)}>
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="space-y-3 p-4">
+              <div className="rounded-md border border-[color:var(--border)] bg-[color:var(--card-soft)] px-3 py-2 font-mono text-[0.78rem]">
+                <span className={`font-bold ${request.method === "GET" ? "text-emerald-600" : "text-amber-600"}`}>{request.method}</span>{" "}
+                <span className="break-all">{request.url}</span>
+              </div>
+
+              <label className="studio-toggle-row rounded-md border border-[color:var(--border)] p-3">
+                <input type="checkbox" checked={shareIncludeResp} onChange={(event) => setShareIncludeResp(event.target.checked)} />
+                <span>
+                  <span className="block text-[0.82rem] font-semibold">Include response snapshot</span>
+                  <span className="block text-[0.72rem] text-[color:var(--muted)]">
+                    {response ? `Status ${response.status} · ${Number(response.duration_ms).toFixed(0)} ms · captured now` : "Run a request first to attach its response"}
+                  </span>
+                </span>
+              </label>
+
+              <label className="studio-toggle-row rounded-md border border-[color:var(--border)] p-3">
+                <input type="checkbox" checked={shareIncludeCreds} onChange={(event) => setShareIncludeCreds(event.target.checked)} />
+                <span>
+                  <span className="flex items-center gap-1.5 text-[0.82rem] font-semibold">
+                    <Lock className="h-3.5 w-3.5 text-[color:var(--warning)]" /> Share credentials too
+                  </span>
+                  <span className="block text-[0.72rem] text-[color:var(--muted)]">
+                    {shareIncludeCreds
+                      ? "WARNING: Authorization, cookies and API keys WILL be included in what you share."
+                      : "Recommended OFF — secrets and tokens are replaced with <redacted>."}
+                  </span>
+                </span>
+              </label>
+
+              {shareLink ? (
+                <div className="rounded-md border border-emerald-500/30 bg-emerald-500/10 p-2.5">
+                  <p className="mb-1.5 flex items-center gap-1 text-[0.72rem] font-semibold text-emerald-700">
+                    <ShieldCheck className="h-3.5 w-3.5" /> Self-contained snapshot link ready (decoded locally, works offline)
+                  </p>
+                  <div className="flex gap-2">
+                    <input readOnly className="input-field font-mono text-[0.72rem]" value={shareLink} onFocus={(e) => e.currentTarget.select()} />
+                    <button
+                      type="button"
+                      className="btn btn-primary shrink-0 text-sm"
+                      onClick={() => {
+                        navigator.clipboard.writeText(shareLink);
+                        setCopiedShare(true);
+                        toast.success("Share link copied");
+                      }}
+                    >
+                      {copiedShare ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+
+              <div className="flex flex-wrap justify-end gap-2 border-t border-[color:var(--border)] pt-3">
+                <button
+                  type="button"
+                  className="btn btn-secondary text-sm"
+                  onClick={() => copyText(buildCurl(request, shareIncludeCreds), "cURL command")}
+                >
+                  <Copy className="h-3.5 w-3.5" /> Copy cURL {shareIncludeCreds ? "(with creds)" : "(redacted)"}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary text-sm"
+                  onClick={() => {
+                    const payload = {
+                      v: 1,
+                      request: buildProxyRequestForShare(request, shareIncludeCreds),
+                      response: shareIncludeResp && response ? response : undefined,
+                    };
+                    const encoded = window.btoa(unescape(encodeURIComponent(JSON.stringify(payload)))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+                    const url = `${window.location.origin}/tools/api?shared=${encoded}`;
+                    setShareLink(url);
+                    copyText(url, "Share link");
+                  }}
+                >
+                  <Link2 className="h-3.5 w-3.5" /> Generate & copy link
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
 
       {aiOpen ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">

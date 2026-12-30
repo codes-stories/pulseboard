@@ -768,3 +768,199 @@ select {
   background: rgba(0, 0, 0, 0.4);
   z-index: 40;
 }
+/* ---- API Studio (modern developer tool surface) ---- */
+.studio-urlbar {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: var(--card);
+  padding: 0.3rem 0.35rem 0.3rem 0;
+  box-shadow: 0 1px 2px rgba(15, 17, 17, 0.04), 0 4px 14px rgba(15, 17, 17, 0.03);
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+
+.studio-urlbar:focus-within {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px rgba(240, 136, 4, 0.16);
+}
+
+.studio-method {
+  appearance: none;
+  border: none;
+  background: transparent;
+  padding: 0.45rem 0.65rem 0.45rem 0.75rem;
+  font-size: 0.82rem;
+  cursor: pointer;
+  outline: none;
+  border-radius: 8px;
+}
+
+.studio-method:hover {
+  background: var(--bg-elevated);
+}
+
+.studio-url-divider {
+  width: 1px;
+  height: 1.2rem;
+  background: var(--border);
+  flex: none;
+}
+
+.studio-url-input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  outline: none;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.85rem;
+  color: var(--text);
+}
+
+.studio-url-input::placeholder {
+  color: var(--faint);
+}
+
+.studio-send-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  border-radius: 8px;
+  padding: 0.5rem 0.95rem;
+  font-size: 0.82rem;
+  font-weight: 700;
+  background: linear-gradient(135deg, #f08804, #e47911);
+  color: #0f1111;
+  box-shadow: 0 2px 8px rgba(240, 136, 4, 0.28);
+  cursor: pointer;
+  transition: transform 120ms ease, box-shadow 120ms ease, filter 120ms ease;
+}
+
+:root[data-theme="dark"] .studio-send-btn {
+  color: #131921;
+  background: linear-gradient(135deg, #ff9900, #ffb340);
+}
+
+.studio-send-btn:hover:not(:disabled) {
+  filter: brightness(1.05);
+  transform: translateY(-1px);
+  box-shadow: 0 4px 14px rgba(240, 136, 4, 0.36);
+}
+
+.studio-send-btn:active:not(:disabled) {
+  transform: translateY(0);
+}
+
+.studio-send-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.studio-send-btn .kbd {
+  background: rgba(15, 17, 17, 0.12);
+  border-color: rgba(15, 17, 17, 0.18);
+  color: #0f1111;
+}
+
+.studio-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  padding: 0.2rem 0.6rem;
+  font-size: 0.72rem;
+  font-weight: 600;
+  background: var(--card);
+  color: var(--text);
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.studio-pill:hover {
+  border-color: var(--border-strong);
+  background: var(--card-soft);
+}
+
+.studio-pill-accent {
+  border-color: rgba(0, 113, 133, 0.3);
+  color: var(--link);
+}
+
+.studio-pill-amber {
+  border-color: rgba(217, 119, 6, 0.35);
+  color: var(--warning);
+}
+
+.studio-runner-option {
+  display: flex;
+  width: 100%;
+  align-items: flex-start;
+  gap: 0.65rem;
+  border-radius: 6px;
+  padding: 0.55rem 0.6rem;
+  text-align: left;
+  cursor: pointer;
+  background: transparent;
+  border: none;
+  color: var(--text);
+}
+
+.studio-runner-option:hover {
+  background: var(--card-soft);
+}
+
+.studio-badge {
+  border-radius: 4px;
+  padding: 0.05rem 0.35rem;
+  font-size: 0.6rem;
+  font-weight: 700;
+  background: rgba(240, 136, 4, 0.14);
+  color: var(--primary-strong);
+  text-transform: uppercase;
+}
+
+.studio-toggle-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.6rem;
+  cursor: pointer;
+}
+
+.studio-toggle-row input[type="checkbox"] {
+  margin-top: 0.2rem;
+  accent-color: var(--primary-strong);
+  height: 0.9rem;
+  width: 0.9rem;
+}
+
+.studio-metric {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--card-soft);
+  padding: 0.15rem 0.5rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.studio-empty {
+  background-image: radial-gradient(rgba(240, 136, 4, 0.16) 1px, transparent 1px);
+  background-size: 20px 20px;
+  background-position: center;
+}
+
+.studio-hint-chip {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card);
+  padding: 0.4rem 0.65rem;
+  box-shadow: var(--shadow);
+}

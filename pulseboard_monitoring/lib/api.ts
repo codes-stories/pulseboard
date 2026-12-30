@@ -3,6 +3,9 @@ import type {
   AgentLog,
   APIKey,
   APIKeyCreated,
+  APICollection,
+  APICollectionItem,
+  APICollectionRun,
   APITest,
   AuthResponse,
   CheckResult,
@@ -16,6 +19,7 @@ import type {
   ProxyResponse,
   RefreshResponse,
   SaveAPITestRequest,
+  SaveCollectionItemRequest,
   SystemMetric,
   UpdateProfileRequest,
   User,
@@ -243,4 +247,43 @@ export function updateAPITest(testID: string, payload: SaveAPITestRequest): Prom
 
 export function deleteAPITest(testID: string): Promise<void> {
   return request<void>(`/api-tests/${encodeURIComponent(testID)}`, { method: "DELETE" });
+}
+
+export function listCollections(): Promise<APICollection[]> {
+  return request<APICollection[]>("/api-collections");
+}
+
+export function createCollection(name: string, description = ""): Promise<APICollection> {
+  return request<APICollection>("/api-collections", { method: "POST", body: { name, description } });
+}
+
+export function deleteCollection(collectionID: string): Promise<void> {
+  return request<void>(`/api-collections/${encodeURIComponent(collectionID)}`, { method: "DELETE" });
+}
+
+export function listCollectionItems(collectionID: string): Promise<APICollectionItem[]> {
+  return request<APICollectionItem[]>(`/api-collections/${encodeURIComponent(collectionID)}/items`);
+}
+
+export function createCollectionItem(collectionID: string, payload: SaveCollectionItemRequest): Promise<APICollectionItem> {
+  return request<APICollectionItem>(`/api-collections/${encodeURIComponent(collectionID)}/items`, { method: "POST", body: payload });
+}
+
+export function updateCollectionItem(itemID: string, payload: SaveCollectionItemRequest): Promise<APICollectionItem> {
+  return request<APICollectionItem>(`/api-collections/items/${encodeURIComponent(itemID)}`, { method: "PUT", body: payload });
+}
+
+export function deleteCollectionItem(itemID: string): Promise<void> {
+  return request<void>(`/api-collections/items/${encodeURIComponent(itemID)}`, { method: "DELETE" });
+}
+
+export function listCollectionItemRuns(itemID: string, limit = 20): Promise<APICollectionRun[]> {
+  return request<APICollectionRun[]>(`/api-collections/items/${encodeURIComponent(itemID)}/runs?limit=${limit}`);
+}
+
+export function recordCollectionRun(itemID: string, result: ProxyResponse): Promise<APICollectionRun | { saved: false }> {
+  return request<APICollectionRun | { saved: false }>(`/api-collections/items/${encodeURIComponent(itemID)}/runs`, {
+    method: "POST",
+    body: { status: result.status, body: result.body, duration_ms: result.duration_ms },
+  });
 }

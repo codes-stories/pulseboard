@@ -2,9 +2,9 @@
 
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
-import { Braces, Check, Copy, Eraser, Eye, EyeOff, Loader2, Plus, Send, Wand2, X } from "lucide-react";
+import { Braces, Check, ChevronDown, Copy, Eraser, Eye, EyeOff, Loader2, Monitor, Plus, Send, Server, Share2, Terminal, Wand2, X } from "lucide-react";
 import type { AuthState, BodyState, BodyType, KVRow, RequestState } from "./workspace-types";
-import { COMMON_HEADERS, METHODS, SEND_SHORTCUT, emptyKV, methodText, prettyJSON, classifyTarget } from "./helpers";
+import { COMMON_HEADERS, METHODS, SEND_SHORTCUT, classifyTarget, emptyKV, methodText, prettyJSON, targetLabel, targetTone } from "./helpers";
 import { KeyValueTable } from "./key-value-table";
 import { CookieEditor } from "./cookie-editor";
 import { LineEditor } from "./line-editor";
@@ -24,6 +24,10 @@ interface RequestBuilderProps {
   onSend: () => void;
   onCancel: () => void;
   onDismissError: () => void;
+  runner: "server" | "local";
+  onRunnerChange: (runner: "server" | "local") => void;
+  onShare: () => void;
+  onCopyCurl: () => void;
 }
 
 function activeCount(rows: KVRow[]): number {
@@ -43,7 +47,12 @@ export function RequestBuilder({
   onSend,
   onCancel,
   onDismissError,
+  runner,
+  onRunnerChange,
+  onShare,
+  onCopyCurl,
 }: Readonly<RequestBuilderProps>) {
+  const [runnerMenu, setRunnerMenu] = useState(false);
   const [showToken, setShowToken] = useState(false);
   const [showBasicPassword, setShowBasicPassword] = useState(false);
   const [showAPIKey, setShowAPIKey] = useState(false);
@@ -58,47 +67,127 @@ export function RequestBuilder({
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-[color:var(--bg)]">
-      <div className="flex flex-wrap items-center gap-2 border-b border-[color:var(--border)] px-2.5 py-2">
-        <select
-          className={`select-field w-auto py-2! font-mono text-xs font-bold ${methodText[request.method]}`}
-          value={request.method}
-          aria-label="HTTP method"
-          onChange={(event) => update({ method: event.target.value as RequestState["method"] })}
-        >
-          {METHODS.map((item) => (
-            <option key={item} value={item}>
-              {item}
-            </option>
-          ))}
-        </select>
+      <div className="border-b border-[color:var(--border)] bg-[color:var(--card-soft)] px-3 py-2.5">
+        <div className="studio-urlbar">
+          <select
+            className={`studio-method font-mono font-bold ${methodText[request.method]}`}
+            value={request.method}
+            aria-label="HTTP method"
+            onChange={(event) => update({ method: event.target.value as RequestState["method"] })}
+          >
+            {METHODS.map((item) => (
+              <option key={item} value={item}>
+                {item}
+              </option>
+            ))}
+          </select>
 
-        <input
-          className="input-field min-w-0 flex-1 font-mono text-[0.82rem]"
-          value={request.url}
-          onChange={(event) => setURL(event.target.value)}
-          placeholder="https://api.example.com/v1/endpoint"
-          spellCheck={false}
-        />
+          <div className="studio-url-divider" />
 
-        {sending ? (
-          <button className="btn btn-secondary px-3!" type="button" onClick={onCancel} title="Cancel request">
-            <X className="h-4 w-4" />
-            <span className="hidden md:inline">Cancel</span>
+          <input
+            className="studio-url-input"
+            value={request.url}
+            onChange={(event) => setURL(event.target.value)}
+            placeholder="https://api.example.com/v1/endpoint  or  http://localhost:3000/api"
+            spellCheck={false}
+            aria-label="Request URL"
+          />
+
+          <span className={`target-chip hidden shrink-0 sm:inline-flex ${targetTone[targetType]}`} title={targetType}>
+            {targetLabel[targetType]}
+          </span>
+
+          {sending ? (
+            <button className="btn btn-secondary shrink-0 px-3! py-1.5!" type="button" onClick={onCancel} title="Cancel request">
+              <X className="h-4 w-4" />
+              <span className="hidden md:inline">Cancel</span>
+            </button>
+          ) : null}
+
+          <button
+            className="studio-send-btn shrink-0"
+            type="button"
+            onClick={onSend}
+            disabled={sending}
+            title={`Send request (${SEND_SHORTCUT})`}
+          >
+            {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
+            Send
+            <span className="kbd hidden lg:inline-flex">{SEND_SHORTCUT}</span>
           </button>
-        ) : null}
+        </div>
 
-        <button
-          className="btn btn-primary shrink-0 px-4!"
-          type="button"
-          onClick={onSend}
-          disabled={sending}
-          title={`Send request (${SEND_SHORTCUT})`}
-        >
-          {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
-          Send
-          <span className="kbd hidden lg:inline-flex">{SEND_SHORTCUT}</span>
-        </button>
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+          <div className="relative flex items-center gap-1.5">
+            <button
+              type="button"
+              className={`studio-pill ${runner === "local" ? "studio-pill-amber" : "studio-pill-accent"}`}
+              onClick={() => setRunnerMenu((value) => !value)}
+              title="Choose where this request executes (server runner vs local bridge)"
+            >
+              {runner === "local" ? <Monitor className="h-3.5 w-3.5" /> : <Server className="h-3.5 w-3.5" />}
+              {runner === "local" ? "Local bridge" : "Server runner"}
+              <ChevronDown className="h-3 w-3 opacity-70" />
+            </button>
+            <span className="hidden text-[0.72rem] text-[color:var(--faint)] md:inline">
+              {runner === "local" ? "Executes from your machine via pulseboard-runner" : isInternalTarget ? "Local/private target — Local bridge recommended for localhost" : "Executes from PulseBoard backend — no CORS limits"}
+            </span>
+
+            {runnerMenu ? (
+              <>
+                <div className="fixed inset-0 z-40" onClick={() => setRunnerMenu(false)} />
+                <div className="workspace-panel absolute left-0 top-full z-50 mt-1.5 w-80 p-1.5 shadow-xl">
+                  <button
+                    type="button"
+                    className="studio-runner-option"
+                    onClick={() => {
+                      onRunnerChange("server");
+                      setRunnerMenu(false);
+                    }}
+                  >
+                    <Server className="mt-0.5 h-4 w-4 text-[color:var(--link)]" />
+                    <span>
+                      <span className="block text-[0.8rem] font-bold">Server runner</span>
+                      <span className="block text-[0.72rem] text-[color:var(--muted)]">Runs on deployed PulseBoard API. Best for public URLs.</span>
+                    </span>
+                    {runner === "server" ? <Check className="ml-auto h-4 w-4 text-[color:var(--success)]" /> : null}
+                  </button>
+                  <button
+                    type="button"
+                    className="studio-runner-option"
+                    onClick={() => {
+                      onRunnerChange("local");
+                      setRunnerMenu(false);
+                    }}
+                  >
+                    <Monitor className="mt-0.5 h-4 w-4 text-[#d97706]" />
+                    <span>
+                      <span className="block text-[0.8rem] font-bold">Local bridge (your laptop)</span>
+                      <span className="block text-[0.72rem] text-[color:var(--muted)]">Reach localhost & private LAN via pulseboard-runner.</span>
+                    </span>
+                    {runner === "local" ? <Check className="ml-auto h-4 w-4 text-[color:var(--success)]" /> : null}
+                  </button>
+                </div>
+              </>
+            ) : null}
+          </div>
+
+          <div className="flex items-center gap-1">
+            <button className="btn btn-ghost text-xs" type="button" onClick={onCopyCurl} title="Copy equivalent cURL command to terminal">
+              <Terminal className="h-3.5 w-3.5" /> cURL
+            </button>
+            <button className="btn btn-ghost text-xs" type="button" onClick={onShare} title="Share request and result">
+              <Share2 className="h-3.5 w-3.5" /> Share
+            </button>
+          </div>
+        </div>
       </div>
+
+      {runner === "local" ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/20 bg-amber-500/5 px-3 py-1.5 text-[0.74rem] text-[color:var(--warning)]">
+          <span>Local bridge preview — pair pulseboard-runner on your machine to reach localhost (Phase 2). Requests currently run via server proxy.</span>
+        </div>
+      ) : null}
 
       {sendError ? (
         <div className="flex items-start justify-between gap-2 border-b border-[color:var(--border)] bg-[color:var(--danger)]/10 px-3 py-2">
