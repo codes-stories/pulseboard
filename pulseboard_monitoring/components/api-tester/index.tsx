@@ -26,6 +26,7 @@ import {
 import { RequestBuilder, type RequestTab } from "./request-builder";
 import { ResponseViewer } from "./response-viewer";
 import { HistorySidebar } from "./history-sidebar";
+import { TerminalPanel } from "./terminal-panel";
 import {
   deleteLocalCollection,
   deleteLocalItem,
@@ -179,6 +180,7 @@ export function ApiWorkspace() {
   const [collectionItems, setCollectionItems] = useState<Record<string, APICollectionItem[]>>({});
   const [runner, setRunner] = useState<"server" | "local">("server");
   const [backendReachable, setBackendReachable] = useState(true);
+  const [terminalOpen, setTerminalOpen] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
   const [shareIncludeCreds, setShareIncludeCreds] = useState(false);
   const [shareIncludeResp, setShareIncludeResp] = useState(true);
@@ -748,7 +750,7 @@ export function ApiWorkspace() {
   const saveControl = (
     <div className="relative">
       <button
-        className="btn btn-secondary studio-save-btn shrink-0 text-xs"
+        className="flex shrink-0 items-center gap-1.5 border-0 border-l border-[color:var(--border)] bg-transparent px-2.5 text-xs font-semibold text-[color:var(--text)] hover:bg-[color:var(--bg-elevated)] sm:px-3"
         type="button"
         title={authenticated ? "Save to cloud collection (or locally when offline)" : "Save locally in this browser"}
         onClick={() => {
@@ -842,7 +844,7 @@ export function ApiWorkspace() {
               <option key={c.id} value={c.id}>{c.name}</option>
             ))}
           </select>
-          <span className={`hidden items-center gap-1.5 rounded-full px-2 py-0.5 text-[0.68rem] font-semibold md:inline-flex ${backendReachable ? "bg-emerald-500/10 text-emerald-700" : "bg-amber-500/10 text-amber-700"}`} title={backendReachable ? "PulseBoard proxy reachable" : "PulseBoard backend offline — local mode (browser-direct execution + localStorage)"}>
+          <span className={`hidden items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-0.5 text-[0.68rem] font-semibold md:inline-flex ${backendReachable ? "bg-emerald-500/10 text-emerald-700" : "bg-amber-500/10 text-amber-700"}`} title={backendReachable ? "PulseBoard proxy reachable" : "PulseBoard backend offline — local mode (browser-direct execution + localStorage)"}>
             <span className={`h-1.5 w-1.5 rounded-full ${backendReachable ? "bg-emerald-500" : "bg-amber-500"}`} />
             {backendReachable ? "Proxy online" : "Local mode (backend offline)"}
           </span>
@@ -856,10 +858,11 @@ export function ApiWorkspace() {
         </div>
       </div>
 
-      <div className="flex min-h-0 flex-1 flex-col p-2 lg:flex-row">
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto lg:flex-row lg:overflow-hidden">
         {historyOpen && isWide ? (
           <>
-            <div className="hidden min-h-0 shrink-0 lg:block" style={{ width: historyWidth }}>
+            <div className="hidden min-h-0 shrink-0 border-r border-[color:var(--border)] lg:block" style={{ width: historyWidth }}>
               <HistorySidebar
                 history={history}
                 activeId={activeHistoryId}
@@ -917,7 +920,7 @@ export function ApiWorkspace() {
           </>
         ) : null}
 
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col max-lg:min-h-[52vh]">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col max-lg:h-[560px] max-lg:min-h-[560px]">
           <RequestBuilder
             request={request}
             update={update}
@@ -936,6 +939,13 @@ export function ApiWorkspace() {
             saveSlot={saveControl}
             onShare={openShare}
             onCopyCurl={() => copyText(buildCurl(request), "cURL command")}
+            onImportRequest={(req) => {
+              setRequest({ ...req });
+              setActiveItem(null);
+              setRequestTab(req.body.text ? "body" : "params");
+            }}
+            terminalOpen={terminalOpen}
+            onToggleTerminal={() => setTerminalOpen((v) => !v)}
           />
         </div>
 
@@ -943,10 +953,7 @@ export function ApiWorkspace() {
           <div className="resizer hidden lg:block" data-active={dragging === "response" || undefined} onPointerDown={startResize("response")} />
         ) : null}
 
-        <div
-          className="flex min-h-0 min-w-0 flex-col border-l border-[color:var(--border)] max-lg:min-h-[48vh]"
-          style={isWide ? { width: responseWidth } : undefined}
-        >
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col border-l border-[color:var(--border)] max-lg:h-[480px] max-lg:min-h-[480px] max-lg:border-l-0 max-lg:border-t">
           {activeItem && activeItem.save_responses ? (
             <div className="flex max-h-28 shrink-0 flex-col border-b border-[color:var(--border)] bg-[color:var(--card-soft)]">
               <p className="px-2.5 pt-1.5 text-[0.65rem] font-bold uppercase tracking-wider text-[color:var(--faint)]">
@@ -990,6 +997,20 @@ export function ApiWorkspace() {
             onTabChange={setResponseTab}
           />
         </div>
+      </div>
+
+      {terminalOpen ? (
+        <TerminalPanel
+          apiBaseUrl={(process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8080").replace(/\/+$/, "")}
+          currentRequest={request}
+          onLoadCurl={(req) => {
+            setRequest({ ...req });
+            setRequestTab("body");
+            toast.success("Request loaded from terminal into builder");
+          }}
+          onClose={() => setTerminalOpen(false)}
+        />
+      ) : null}
       </div>
 
       {shareOpen ? (

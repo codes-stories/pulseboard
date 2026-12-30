@@ -2,12 +2,15 @@
 
 import { useMemo, useState, type ReactNode } from "react";
 import { toast } from "sonner";
+import { SquareTerminal, WandSparkles } from "lucide-react";
 import { Braces, Check, ChevronDown, Copy, Eraser, Eye, EyeOff, Loader2, Monitor, Plus, Send, Server, Share2, Terminal, Wand2, X } from "lucide-react";
 import type { AuthState, BodyState, BodyType, KVRow, RequestState } from "./workspace-types";
 import { COMMON_HEADERS, METHODS, SEND_SHORTCUT, classifyTarget, emptyKV, methodText, prettyJSON, targetLabel, targetTone } from "./helpers";
+import { applyEnvironmentToURL, DEFAULT_ENVIRONMENTS } from "./environment";
 import { KeyValueTable } from "./key-value-table";
 import { CookieEditor } from "./cookie-editor";
 import { LineEditor } from "./line-editor";
+import { parseCurl } from "./curl-utils";
 
 export type RequestTab = "params" | "query" | "headers" | "body" | "content-type" | "auth" | "cookies";
 
@@ -29,6 +32,9 @@ interface RequestBuilderProps {
   saveSlot?: ReactNode;
   onShare: () => void;
   onCopyCurl: () => void;
+  onImportRequest: (req: RequestState) => void;
+  terminalOpen: boolean;
+  onToggleTerminal: () => void;
 }
 
 function activeCount(rows: KVRow[]): number {
@@ -53,8 +59,14 @@ export function RequestBuilder({
   saveSlot,
   onShare,
   onCopyCurl,
+  onImportRequest,
+  terminalOpen,
+  onToggleTerminal,
 }: Readonly<RequestBuilderProps>) {
   const [runnerMenu, setRunnerMenu] = useState(false);
+  const [curlModal, setCurlModal] = useState(false);
+  const [curlText, setCurlText] = useState("");
+  const [envSelect, setEnvSelect] = useState("");
   const [showToken, setShowToken] = useState(false);
   const [showBasicPassword, setShowBasicPassword] = useState(false);
   const [showAPIKey, setShowAPIKey] = useState(false);
@@ -69,126 +81,212 @@ export function RequestBuilder({
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-[color:var(--bg)]">
-      <div className="border-b border-[color:var(--border)] bg-[color:var(--card-soft)] px-3 py-2.5">
-        <div className="studio-urlbar">
+      <div className="shrink-0 border-b border-[color:var(--border)] bg-[color:var(--card-soft)] px-3 py-2.5">
+        {/* Row 1: Environment + URL bar on one horizontal flex line */}
+        <div className="flex w-full flex-row items-center gap-2">
           <select
-            className={`studio-method font-mono font-bold ${methodText[request.method]}`}
-            value={request.method}
-            aria-label="HTTP method"
-            onChange={(event) => update({ method: event.target.value as RequestState["method"] })}
+            aria-label="Test environment"
+            className="w-auto max-w-[150px] shrink-0 rounded-md border border-[color:var(--border)] bg-[color:var(--card)] px-2 py-2 text-xs font-semibold text-[color:var(--text)] outline-none focus:border-amber-500 sm:w-36"
+            value={envSelect}
+            onChange={(e) => {
+              const val = e.target.value;
+              if (val === "custom") {
+                const custom = window.prompt("Enter environment base URL (e.g. http://192.168.1.50:9000 or https://staging.myapi.dev)", "http://192.168.1.");
+                if (custom && custom.trim()) {
+                  setURL(applyEnvironmentToURL(request.url, custom.trim()));
+                }
+                setEnvSelect("");
+                return;
+              }
+              const env = DEFAULT_ENVIRONMENTS.find((item) => item.id === val);
+              setEnvSelect(val);
+              if (env) setURL(applyEnvironmentToURL(request.url, env.baseUrl));
+            }}
+            title="Pick an environment (Local, Staging IP, Public) to auto-set the URL base"
           >
-            {METHODS.map((item) => (
-              <option key={item} value={item}>
-                {item}
-              </option>
+            <option value="">Environment</option>
+            {DEFAULT_ENVIRONMENTS.map((env) => (
+              <option key={env.id} value={env.id}>{env.label} · {env.baseUrl.replace("http://", "").replace("https://", "")}</option>
             ))}
+            <option value="custom">Custom IP / URL…</option>
           </select>
 
-          <div className="studio-url-divider" />
-
-          <input
-            className="studio-url-input"
-            value={request.url}
-            onChange={(event) => setURL(event.target.value)}
-            placeholder="https://api.example.com/v1/endpoint  or  http://localhost:3000/api"
-            spellCheck={false}
-            aria-label="Request URL"
-          />
-
-          <span className={`target-chip hidden shrink-0 sm:inline-flex ${targetTone[targetType]}`} title={targetType}>
-            {targetLabel[targetType]}
-          </span>
-
-          {sending ? (
-            <button className="btn btn-secondary shrink-0 px-3! py-1.5!" type="button" onClick={onCancel} title="Cancel request">
-              <X className="h-4 w-4" />
-              <span className="hidden md:inline">Cancel</span>
-            </button>
-          ) : null}
-
-          {saveSlot}
-          <button
-            className="studio-send-btn shrink-0"
-            type="button"
-            onClick={onSend}
-            disabled={sending}
-            title={`Send request (${SEND_SHORTCUT})`}
-          >
-            {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
-            Send
-            <span className="kbd hidden lg:inline-flex">{SEND_SHORTCUT}</span>
-          </button>
-        </div>
-
-        <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-          <div className="relative flex items-center gap-1.5">
-            <button
-              type="button"
-              className={`studio-pill ${runner === "local" ? "studio-pill-amber" : "studio-pill-accent"}`}
-              onClick={() => setRunnerMenu((value) => !value)}
-              title="Choose where this request executes (server runner vs local bridge)"
+          <div className="flex min-w-0 flex-1 flex-row items-stretch overflow-hidden rounded-lg border border-[color:var(--border-strong)] bg-[color:var(--card)] shadow-sm focus-within:border-amber-500 focus-within:ring-2 focus-within:ring-amber-500/20">
+            <select
+              className={`w-20 shrink-0 border-0 border-r border-[color:var(--border)] bg-transparent px-2 py-2 font-mono text-xs font-bold outline-none sm:w-24 ${methodText[request.method]}`}
+              value={request.method}
+              aria-label="HTTP method"
+              onChange={(event) => update({ method: event.target.value as RequestState["method"] })}
             >
-              {runner === "local" ? <Monitor className="h-3.5 w-3.5" /> : <Server className="h-3.5 w-3.5" />}
-              {runner === "local" ? "Local bridge" : "Server runner"}
-              <ChevronDown className="h-3 w-3 opacity-70" />
-            </button>
-            <span className="hidden text-[0.72rem] text-[color:var(--faint)] md:inline">
-              {runner === "local" ? "Executes from your machine via pulseboard-runner" : isInternalTarget ? "Local/private target — Local bridge recommended for localhost" : "Executes from PulseBoard backend — no CORS limits"}
+              {METHODS.map((item) => (
+                <option key={item} value={item}>{item}</option>
+              ))}
+            </select>
+
+            <input
+              className="min-w-0 flex-1 border-0 bg-transparent px-3 py-2 font-mono text-xs text-[color:var(--text)] outline-none sm:text-[0.85rem]"
+              value={request.url}
+              onChange={(event) => setURL(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") onSend();
+              }}
+              placeholder="https://api.example.com/v1/resource  or  http://localhost:8080/api"
+              spellCheck={false}
+              aria-label="Request URL"
+            />
+
+            <span className={`my-auto mr-2 hidden shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase md:inline-flex ${targetTone[targetType]}`}>
+              {targetLabel[targetType]}
             </span>
 
-            {runnerMenu ? (
-              <>
-                <div className="fixed inset-0 z-40" onClick={() => setRunnerMenu(false)} />
-                <div className="workspace-panel absolute left-0 top-full z-50 mt-1.5 w-80 p-1.5 shadow-xl">
-                  <button
-                    type="button"
-                    className="studio-runner-option"
-                    onClick={() => {
-                      onRunnerChange("server");
-                      setRunnerMenu(false);
-                    }}
-                  >
-                    <Server className="mt-0.5 h-4 w-4 text-[color:var(--link)]" />
-                    <span>
-                      <span className="block text-[0.8rem] font-bold">Server runner</span>
-                      <span className="block text-[0.72rem] text-[color:var(--muted)]">Runs on deployed PulseBoard API. Best for public URLs.</span>
-                    </span>
-                    {runner === "server" ? <Check className="ml-auto h-4 w-4 text-[color:var(--success)]" /> : null}
-                  </button>
-                  <button
-                    type="button"
-                    className="studio-runner-option"
-                    onClick={() => {
-                      onRunnerChange("local");
-                      setRunnerMenu(false);
-                    }}
-                  >
-                    <Monitor className="mt-0.5 h-4 w-4 text-[#d97706]" />
-                    <span>
-                      <span className="block text-[0.8rem] font-bold">Local bridge (your laptop)</span>
-                      <span className="block text-[0.72rem] text-[color:var(--muted)]">Reach localhost & private LAN via pulseboard-runner.</span>
-                    </span>
-                    {runner === "local" ? <Check className="ml-auto h-4 w-4 text-[color:var(--success)]" /> : null}
-                  </button>
-                </div>
-              </>
+            {saveSlot}
+
+            {sending ? (
+              <button
+                type="button"
+                onClick={onCancel}
+                title="Cancel in-flight request"
+                className="flex shrink-0 items-center gap-1 border-l border-[color:var(--border)] bg-red-500/10 px-3 text-xs font-semibold text-red-500 hover:bg-red-500/20"
+              >
+                <X className="h-4 w-4" /> Cancel
+              </button>
             ) : null}
+
+            <button
+              type="button"
+              onClick={onSend}
+              disabled={sending}
+              title={`Send request (${SEND_SHORTCUT})`}
+              className="flex shrink-0 items-center gap-1.5 border-0 bg-gradient-to-r from-amber-400 to-orange-500 px-4 text-xs font-bold text-gray-950 shadow-sm transition hover:brightness-105 disabled:opacity-60 sm:px-5"
+            >
+              {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
+              Send
+            </button>
+          </div>
+        </div>
+
+        {/* Row 2: Runner, quick actions (Import cURL, Terminal, Share, Copy cURL) */}
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative">
+              <button
+                type="button"
+                className="inline-flex items-center gap-1.5 rounded-full border border-[color:var(--border)] bg-[color:var(--card)] px-2.5 py-1 text-[11px] font-semibold text-[color:var(--text)] hover:border-amber-500"
+                onClick={() => setRunnerMenu((value) => !value)}
+                title="Choose where this request executes"
+              >
+                {runner === "local" ? <Monitor className="h-3.5 w-3.5 text-amber-600" /> : <Server className="h-3.5 w-3.5 text-sky-600" />}
+                {runner === "local" ? "Local bridge" : "Server runner"}
+                <ChevronDown className="h-3 w-3 opacity-60" />
+              </button>
+              {runnerMenu ? (
+                <>
+                  <div className="fixed inset-0 z-40" onClick={() => setRunnerMenu(false)} />
+                  <div className="absolute left-0 top-full z-50 mt-1.5 w-72 rounded-lg border border-[color:var(--border)] bg-[color:var(--card)] p-1.5 shadow-xl">
+                    {[
+                      { id: "server" as const, title: "Server runner", desc: "Runs on PulseBoard backend — no CORS limits.", icon: <Server className="h-4 w-4 text-sky-600" /> },
+                      { id: "local" as const, title: "Local bridge", desc: "Executes from your machine (preview until agent paired).", icon: <Monitor className="h-4 w-4 text-amber-600" /> },
+                    ].map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        className="flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left hover:bg-[color:var(--card-soft)]"
+                        onClick={() => {
+                          onRunnerChange(opt.id);
+                          setRunnerMenu(false);
+                        }}
+                      >
+                        <span className="mt-0.5">{opt.icon}</span>
+                        <span className="min-w-0 flex-1">
+                          <span className="block text-xs font-semibold">{opt.title}</span>
+                          <span className="block text-[11px] text-[color:var(--muted)]">{opt.desc}</span>
+                        </span>
+                        {runner === opt.id ? <Check className="h-4 w-4 text-emerald-600" /> : null}
+                      </button>
+                    ))}
+                  </div>
+                </>
+              ) : null}
+            </div>
+            <span className="hidden text-[11px] text-[color:var(--faint)] lg:inline">
+              {runner === "local" ? "Local bridge preview — requests run via proxy for now" : isInternalTarget ? "Internal/localhost target detected" : "Runs server-side without CORS limits"}
+            </span>
           </div>
 
-          <div className="flex items-center gap-1">
-            <button className="btn btn-ghost text-xs" type="button" onClick={onCopyCurl} title="Copy equivalent cURL command to terminal">
-              <Terminal className="h-3.5 w-3.5" /> cURL
+          <div className="flex flex-wrap items-center gap-1">
+            <button
+              type="button"
+              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-[color:var(--muted)] hover:bg-[color:var(--bg-elevated)] hover:text-[color:var(--text)]"
+              onClick={() => {
+                setCurlText("");
+                setCurlModal(true);
+              }}
+              title="Paste a curl command to auto-fill method, URL, headers and body"
+            >
+              <WandSparkles className="h-3.5 w-3.5 text-amber-600" /> Import cURL
             </button>
-            <button className="btn btn-ghost text-xs" type="button" onClick={onShare} title="Share request and result">
+            <button
+              type="button"
+              onClick={onCopyCurl}
+              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-[color:var(--muted)] hover:bg-[color:var(--bg-elevated)] hover:text-[color:var(--text)]"
+              title="Copy current request as curl command"
+            >
+              <Terminal className="h-3.5 w-3.5" /> Copy cURL
+            </button>
+            <button
+              type="button"
+              onClick={onToggleTerminal}
+              className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold ${terminalOpen ? "bg-amber-500/15 text-amber-600" : "text-[color:var(--muted)] hover:bg-[color:var(--bg-elevated)] hover:text-[color:var(--text)]"}`}
+            >
+              <SquareTerminal className="h-3.5 w-3.5" /> Terminal
+            </button>
+            <button
+              type="button"
+              onClick={onShare}
+              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-[color:var(--muted)] hover:bg-[color:var(--bg-elevated)] hover:text-[color:var(--text)]"
+            >
               <Share2 className="h-3.5 w-3.5" /> Share
             </button>
           </div>
         </div>
       </div>
 
-      {runner === "local" ? (
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/20 bg-amber-500/5 px-3 py-1.5 text-[0.74rem] text-[color:var(--warning)]">
-          <span>Local bridge preview — pair pulseboard-runner on your machine to reach localhost (Phase 2). Requests currently run via server proxy.</span>
+      {curlModal ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div className="fixed inset-0 bg-black/50" onClick={() => setCurlModal(false)} />
+          <div className="relative z-10 w-full max-w-xl rounded-xl border border-[color:var(--border)] bg-[color:var(--card)] p-4 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <p className="text-sm font-bold">Import from cURL</p>
+              <button type="button" className="rounded p-1 hover:bg-[color:var(--card-soft)]" onClick={() => setCurlModal(false)}><X className="h-4 w-4" /></button>
+            </div>
+            <p className="mt-1 text-xs text-[color:var(--muted)]">Paste a curl command copied from Chrome DevTools, Postman or a terminal — it converts into method, URL, headers, auth and body.</p>
+            <textarea
+              className="mt-3 h-40 w-full rounded-md border border-[color:var(--border)] bg-[color:var(--card-soft)] p-3 font-mono text-xs text-[color:var(--text)] outline-none focus:border-amber-500"
+              placeholder={'curl -X POST "https://api.example.com/v1/orders" -H "Content-Type: application/json" -d \'{"sku":"ABC"}\''}
+              value={curlText}
+              onChange={(e) => setCurlText(e.target.value)}
+              autoFocus
+            />
+            <div className="mt-3 flex justify-end gap-2">
+              <button type="button" className="rounded-md border border-[color:var(--border)] px-3 py-1.5 text-xs font-semibold" onClick={() => setCurlModal(false)}>Cancel</button>
+              <button
+                type="button"
+                className="rounded-md bg-amber-500 px-3 py-1.5 text-xs font-bold text-gray-950 hover:bg-amber-400"
+                onClick={() => {
+                  const parsed = parseCurl(curlText);
+                  if (!parsed) {
+                    toast.error("Could not parse that curl command — make sure it includes a URL");
+                    return;
+                  }
+                  onImportRequest(parsed);
+                  setCurlModal(false);
+                  toast.success("cURL converted into request builder");
+                }}
+              >
+                Convert &amp; fill request
+              </button>
+            </div>
+          </div>
         </div>
       ) : null}
 

@@ -223,6 +223,23 @@ func (h *Handler) DeleteTest(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// RunTerminal executes an allowlisted curl command for the web terminal.
+func (h *Handler) RunTerminal(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Args []string `json:"args"`
+	}
+	if err := decodeJSON(r, &req); err != nil || len(req.Args) == 0 {
+		writeError(w, http.StatusBadRequest, "args array is required")
+		return
+	}
+	out, err := h.service.RunCurl(r.Context(), req.Args)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "output": out, "error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "output": out})
+}
+
 func decodeJSON(r *http.Request, dst any) error {
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
