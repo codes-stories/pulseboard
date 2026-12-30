@@ -5,14 +5,14 @@ PulseBoard is a monorepo of four components, each with its own toolchain. Use th
 ## Components
 
 - `backend/` — Go API (chi router, pgxpool). Entry: `backend/cmd/api/main.go`. Domain packages under `internal/` (`auth`, `agents`, `monitors`, `users`, `roles`).
-- `pluseboard-monitoring/` — Next.js 16 frontend (App Router). Has its own `AGENTS.md` (Next.js breaking-changes warning) — read it before touching frontend code.
+- `pulseboard_monitoring/` — Next.js 16 frontend (App Router). Has its own `AGENTS.md` (Next.js breaking-changes warning) — read it before touching frontend code.
 - `pulse_agent/` — Erlang/OTP agent v0 (rebar3 umbrella); the one the root Makefile targets (`AGENT_DIR := pulse_agent`).
 - `pulse_agent_v1/` — newer, separate Erlang agent (cowboy HTTP server on :8082 + `pulse-agent` CLI installed via its own `make install`). Distinct from `pulse_agent/` — don't confuse them.
 
 ## Commands
 
 - All dev/test/build tasks are make targets: `make run-server`, `make run-agent`, `make run-frontend`, `make test`, `make tidy`, `make build-server`.
-- Go version is pinned to exactly `1.26.3`; make targets fail fast on a mismatch.
+- Go version is pinned to `1.27.5`; make targets fail fast on a mismatch.
 - Makefile pins `GOCACHE` to `backend/.gocache` to keep Go builds workspace-local (also where `make clean` removes them).
 - Backend tests: `make test-server` (`cd backend && go test -v ./...`). Agent: `make test-agent` (eunit), `make test-agent-ct` (common test, suites under `pulse_agent/apps/pulse_agent/test`). Frontend: `make test-frontend` = `npm run lint` (eslint flat config).
 - CI (`.github/workflows/go.yml`, backend only) enforces `gofmt -l` clean and `go mod tidy` with no diff — run `make tidy` before committing Go changes.

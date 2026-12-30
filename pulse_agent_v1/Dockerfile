@@ -2,7 +2,7 @@
 # Multi-stage build for minimal production image
 
 # Build stage
-FROM erlang:26-alpine AS builder
+FROM erlang:27-alpine AS builder
 
 # Install build dependencies
 RUN apk add --no-cache \
@@ -32,7 +32,7 @@ COPY config/ config/
 RUN rebar3 as prod tar
 
 # Runtime stage
-FROM erlang:26-alpine AS runtime
+FROM erlang:27-alpine AS runtime
 
 # Install runtime dependencies
 RUN apk add --no-cache \
