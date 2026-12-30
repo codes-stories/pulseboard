@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { Check, Copy, FolderKanban, Link2, Loader2, Lock, PanelLeft, Play, Save, Share2, ShieldCheck, Sparkles, X } from "lucide-react";
+import { Check, Copy, Link2, Loader2, Lock, PanelLeft, Play, Save, Share2, ShieldCheck, Sparkles, X } from "lucide-react";
 import * as api from "@/lib/api";
 import { ApiError } from "@/lib/api";
 import type { APICollectionItem, APITest, HTTPMethod, PayloadExample, ProxyResponse } from "@/lib/types";
@@ -19,12 +19,24 @@ import {
   objectToRows,
   parsePathParamsFromURL,
   parseQueryIntoParams,
+  shortURL,
   buildProxyRequest,
   urlFromQuery,
 } from "./helpers";
 import { RequestBuilder, type RequestTab } from "./request-builder";
 import { ResponseViewer } from "./response-viewer";
 import { HistorySidebar } from "./history-sidebar";
+import {
+  deleteLocalCollection,
+  deleteLocalItem,
+  loadLocalCollections,
+  loadLocalItems,
+  saveLocalCollections,
+  sendDirectBrowser,
+  upsertLocalItem,
+  type LocalCollection,
+  type LocalCollectionItem,
+} from "./local-first";
 
 const MAX_HISTORY = 50;
 const STORAGE_HISTORY = "pb-api-history";
@@ -76,6 +88,40 @@ function parseSharedSnapshot(): { request?: RequestState; response?: ProxyRespon
   } catch {
     return null;
   }
+}
+
+function localItemToRemoteShape(item: LocalCollectionItem): APICollectionItem {
+  return {
+    id: item.id,
+    collection_id: item.collection_id,
+    user_id: "local",
+    name: item.name,
+    method: item.method,
+    url: item.url,
+    headers: item.headers,
+    body: item.body,
+    save_payload: item.save_payload,
+    save_responses: item.save_responses,
+    created_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+    last_response: item.last_response,
+  };
+}
+
+function localID(prefix: string): string {
+  return `local-${prefix}-${Date.now()}`;
+}
+
+function nowMs(): number {
+  return Date.now();
+}
+
+function createDefaultLocalCollection(): string {
+  const existing = loadLocalCollections();
+  if (existing[0]) return existing[0].id;
+  const col: LocalCollection = { id: `local-col-${crypto.randomUUID()}`, name: "Local Collection", local: true, updated_at: new Date().toISOString() };
+  saveLocalCollections([col, ...existing]);
+  return col.id;
 }
 
 function message(error: unknown): string {
@@ -132,6 +178,7 @@ export function ApiWorkspace() {
   const [activeItem, setActiveItem] = useState<APICollectionItem | null>(null);
   const [collectionItems, setCollectionItems] = useState<Record<string, APICollectionItem[]>>({});
   const [runner, setRunner] = useState<"server" | "local">("server");
+  const [backendReachable, setBackendReachable] = useState(true);
   const [shareOpen, setShareOpen] = useState(false);
   const [shareIncludeCreds, setShareIncludeCreds] = useState(false);
   const [shareIncludeResp, setShareIncludeResp] = useState(true);
@@ -220,7 +267,24 @@ export function ApiWorkspace() {
       controllerRef.current = controller;
       const built = buildProxyRequest(current);
       try {
-        const result = await api.proxyRequest(built, controller.signal);
+        let result: ProxyResponse;
+        let usedDirect = false;
+        try {
+          result = await api.proxyRequest(built, controller.signal);
+          setBackendReachable(true);
+        } catch (proxyErr) {
+          // Local-first: if PulseBoard backend is unreachable, try direct browser fetch
+          // (works whenever target API allows CORS). Never fail silently.
+          if (controller.signal.aborted) throw proxyErr;
+          try {
+            result = await sendDirectBrowser(current, controller.signal);
+            usedDirect = true;
+            setBackendReachable(false);
+          } catch {
+            throw proxyErr;
+          }
+        }
+        if (usedDirect) toast.info("Proxy offline — executed directly from browser");
         setResponse(result);
         setReceivedAt(Date.now());
         setLastExample(encodeBody(current.body.text));
@@ -359,14 +423,63 @@ export function ApiWorkspace() {
     enabled: Boolean(activeItem?.id),
   });
 
-  const collectionsQuery = useQuery({
+  // Local-first collections/items are always available (even logged out or offline).
+  const [localCollections, setLocalCollections] = useState<LocalCollection[]>(() => loadLocalCollections());
+  const [localItems, setLocalItems] = useState<LocalCollectionItem[]>(() => loadLocalItems());
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 2500);
+    fetch(`${process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8080"}/health`, { signal: controller.signal })
+      .then((r) => {
+        window.clearTimeout(timer);
+        setBackendReachable(r.ok);
+      })
+      .catch(() => {
+        window.clearTimeout(timer);
+        setBackendReachable(false);
+      });
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, []);
+
+  // Remote collections are fetched for background sync only; local state drives UI
+  // offline and remote items merge into it when available.
+  const remoteCollectionsQuery = useQuery({
     queryKey: ["api-collections"],
     queryFn: api.listCollections,
-    enabled: authenticated,
+    enabled: authenticated && backendReachable,
+    retry: false,
   });
 
+  const collectionsQuery = {
+    isLoading: remoteCollectionsQuery.isLoading && localCollections.length === 0,
+    data: [
+      ...localCollections.map((c) => ({ id: c.id, user_id: "local", name: c.name, description: "", created_at: c.updated_at, updated_at: c.updated_at })),
+      ...(remoteCollectionsQuery.data ?? []).filter((rc) => !localCollections.some((lc) => lc.id === rc.id)),
+    ],
+  };
+
+  void Object.values(collectionItems); // initialized lazily
   const createCollectionMutation = useMutation({
-    mutationFn: (name: string) => api.createCollection(name),
+    mutationFn: async (name: string) => {
+      if (authenticated && backendReachable) {
+        try {
+          const remote = await api.createCollection(name);
+          void loadCollectionItems(remote.id);
+          return remote;
+        } catch {
+          // fall through to local storage
+        }
+      }
+      const local: LocalCollection = { id: `local-col-${crypto.randomUUID()}`, name, local: true, updated_at: new Date().toISOString() };
+      const next = [local, ...localCollections];
+      saveLocalCollections(next);
+      setLocalCollections(next);
+      return { id: local.id, user_id: "local", name: local.name, description: "", created_at: local.updated_at, updated_at: local.updated_at };
+    },
     onSuccess: (c) => {
       toast.success(`Collection "${c.name}" created`);
       queryClient.invalidateQueries({ queryKey: ["api-collections"] });
@@ -376,7 +489,15 @@ export function ApiWorkspace() {
   });
 
   const deleteCollectionMutation = useMutation({
-    mutationFn: (id: string) => api.deleteCollection(id),
+    mutationFn: async (id: string) => {
+      if (id.startsWith("local-col-")) {
+        deleteLocalCollection(id);
+        setLocalCollections(loadLocalCollections());
+        setLocalItems(loadLocalItems());
+        return;
+      }
+      return api.deleteCollection(id);
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["api-collections"] });
       toast.success("Collection deleted");
@@ -385,7 +506,13 @@ export function ApiWorkspace() {
   });
 
   const deleteCollectionItemMutation = useMutation({
-    mutationFn: (itemID: string) => api.deleteCollectionItem(itemID),
+    mutationFn: async (itemID: string) => {
+      if (itemID.startsWith("local-item-")) {
+        setLocalItems(deleteLocalItem(itemID));
+        return;
+      }
+      return api.deleteCollectionItem(itemID);
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["api-collections"] });
       queryClient.refetchQueries({ queryKey: ["api-collection-items-all"] });
@@ -397,6 +524,10 @@ export function ApiWorkspace() {
   });
 
   const loadCollectionItems = useCallback(async (collectionID: string) => {
+    if (collectionID.startsWith("local-col-")) {
+      setCollectionItems((prev) => ({ ...prev, [collectionID]: [] }));
+      return;
+    }
     try {
       const items = await api.listCollectionItems(collectionID);
       setCollectionItems((prev) => ({ ...prev, [collectionID]: items }));
@@ -413,7 +544,47 @@ export function ApiWorkspace() {
 
   const saveMutation = useMutation({
     mutationFn: async ({ name, updateExisting }: { name: string; updateExisting?: boolean }) => {
-      const payload = {
+      let colID = selectedCollectionID;
+      const targetIsRemote = colID && !colID.startsWith("local-col-");
+      const canSyncRemote = authenticated && backendReachable;
+
+      // Sync to remote collection when logged in + reachable and target is remote (or none selected).
+      if (canSyncRemote && (!colID || targetIsRemote)) {
+        try {
+          const payload = {
+            name,
+            method: request.method,
+            url: request.url,
+            headers: savePayload ? headersObject(request.headers) : {},
+            body: savePayload ? request.body.text : "",
+            save_payload: savePayload,
+            save_responses: saveResponses,
+          };
+          if (updateExisting && activeItem && !activeItem.id.startsWith("local-item-")) {
+            return { item: await api.updateCollectionItem(activeItem.id, payload), local: false as const };
+          }
+          if (!colID) {
+            const existing = collectionsQuery.data[0];
+            if (existing && !existing.id.startsWith("local-col-")) {
+              colID = existing.id;
+            } else {
+              const created = await api.createCollection("My API Tests", "Default collection");
+              colID = created.id;
+            }
+          }
+          const created = await api.createCollectionItem(colID, payload);
+          return { item: created as APICollectionItem, local: false as const };
+        } catch {
+          // Backend sync failed — persist locally below so nothing is lost.
+          setBackendReachable(false);
+        }
+      }
+
+      // Local save (always available — no login or backend required).
+      const id = updateExisting && activeItem ? activeItem.id : localID("item");
+      const item: LocalCollectionItem = {
+        id,
+        collection_id: colID || (localCollections[0]?.id ?? createDefaultLocalCollection()),
         name,
         method: request.method,
         url: request.url,
@@ -421,32 +592,21 @@ export function ApiWorkspace() {
         body: savePayload ? request.body.text : "",
         save_payload: savePayload,
         save_responses: saveResponses,
+        last_response: saveResponses && response ? { status: response.status, body: response.body, duration_ms: Number(response.duration_ms), at: nowMs() } : undefined,
       };
-      if (updateExisting && activeItem) {
-        return api.updateCollectionItem(activeItem.id, payload);
-      }
-      let colID = selectedCollectionID;
-      if (!colID) {
-        const existing = collectionsQuery.data?.[0];
-        if (existing) {
-          colID = existing.id;
-        } else {
-          const created = await api.createCollection("My API Tests", "Default collection");
-          colID = created.id;
-        }
-      }
-      return api.createCollectionItem(colID, payload);
+      setLocalItems(upsertLocalItem(item));
+      return { item: localItemToRemoteShape(item), local: true as const };
     },
-    onSuccess: (item) => {
-      toast.success("Saved to collection");
+    onSuccess: (result) => {
+      toast.success(result.local ? "Saved locally on this device" : "Saved & synced to collection");
       setSaveOpen(false);
-      setActiveItem(item);
+      setActiveItem(result.item as APICollectionItem);
       queryClient.invalidateQueries({ queryKey: ["api-collections"] });
-      if (item.collection_id) {
-        setSelectedCollectionID(item.collection_id);
-        void loadCollectionItems(item.collection_id);
+      const cid = result.item.collection_id;
+      if (cid) {
+        setSelectedCollectionID(cid);
+        if (!result.local) void loadCollectionItems(cid);
       }
-      queryClient.invalidateQueries({ queryKey: ["api-tests"] });
     },
     onError: (error) => toast.error(message(error)),
   });
@@ -478,6 +638,9 @@ export function ApiWorkspace() {
     setRequestTab("body");
     setResponseTab("body");
     setSendError(null);
+    if (item.last_response) {
+      setResponse({ status: item.last_response.status, status_text: String(item.last_response.status), headers: {}, body: item.last_response.body, duration_ms: item.last_response.duration_ms });
+    }
   }
 
   function loadSaved(test: APITest) {
@@ -552,133 +715,144 @@ export function ApiWorkspace() {
     void sendWith(nextRequest);
   }
 
+  const sidebarCollectionItems = (() => {
+    const out: Record<string, APICollectionItem[]> = {};
+    const colIDs = new Set([...collectionsQuery.data.map((c) => c.id), ...Object.keys(collectionItems), ...localItems.map((i) => i.collection_id)]);
+    for (const cid of colIDs) {
+      const locals = localItems.filter((i) => i.collection_id === cid).map(localItemToRemoteShape);
+      const remote = (collectionItems[cid] ?? []).filter((r) => !locals.some((l) => l.id === r.id));
+      out[cid] = [...locals, ...remote];
+    }
+    return out;
+  })();
+
+  const toggleRows = (
+    <div className="mt-3 space-y-2 rounded-md border border-[color:var(--border)] bg-[color:var(--card-soft)] p-2.5">
+      <label className="studio-toggle-row">
+        <input type="checkbox" checked={savePayload} onChange={(event) => setSavePayload(event.target.checked)} />
+        <span>
+          <span className="block text-[0.78rem] font-semibold">Save API payload + data</span>
+          <span className="block text-[0.68rem] text-[color:var(--faint)]">URL, headers and body</span>
+        </span>
+      </label>
+      <label className="studio-toggle-row">
+        <input type="checkbox" checked={saveResponses} onChange={(event) => setSaveResponses(event.target.checked)} />
+        <span>
+          <span className="block text-[0.78rem] font-semibold">Save API response</span>
+          <span className="block text-[0.68rem] text-[color:var(--faint)]">Last response + status &amp; time</span>
+        </span>
+      </label>
+    </div>
+  );
+
+  const saveControl = (
+    <div className="relative">
+      <button
+        className="btn btn-secondary studio-save-btn shrink-0 text-xs"
+        type="button"
+        title={authenticated ? "Save to cloud collection (or locally when offline)" : "Save locally in this browser"}
+        onClick={() => {
+          if (!saveOpen) setTestName(request.url ? `Request to ${shortURL(request.url).slice(0, 32)}` : "");
+          setSaveOpen((value) => !value);
+        }}
+      >
+        <Save className="h-3.5 w-3.5" />
+        <span className="hidden sm:inline">Save</span>
+      </button>
+
+      {saveOpen ? (
+        <>
+          <div className="fixed inset-0 z-40" onClick={() => setSaveOpen(false)} />
+          <div className="absolute right-0 top-full z-50 mt-2 w-80">
+            <div className="workspace-panel relative p-3 shadow-xl">
+              <div className="flex items-center justify-between">
+                <p className="text-sm font-bold">{authenticated ? "Save to collection" : "Save locally"}</p>
+                <button className="icon-btn" type="button" onClick={() => setSaveOpen(false)} title="Close">
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              <p className="mt-0.5 text-[0.74rem] text-[color:var(--muted)]">
+                {authenticated ? "Syncs to your account when the server is reachable; otherwise stored locally on this device." : "Stored in this browser — works offline without an account."}
+              </p>
+              
+              {toggleRows}
+
+              {authenticated ? (
+                <>
+                  <label className="mt-3 block text-[0.7rem] font-semibold uppercase tracking-wider text-[color:var(--faint)]">Target collection</label>
+                  <select className="select-field mt-1 py-1.5! text-[0.8rem]" value={selectedCollectionID} onChange={(event) => setSelectedCollectionID(event.target.value)}>
+                    <option value="">Auto (default / new collection)</option>
+                    {collectionsQuery.data.map((c) => (
+                      <option key={c.id} value={c.id}>{c.name}</option>
+                    ))}
+                  </select>
+                </>
+              ) : null}
+
+              <div className="mt-3 flex gap-2">
+                <input
+                  className="input-field min-w-0 flex-1 text-[0.82rem]"
+                  value={testName}
+                  placeholder="Name, e.g. create order"
+                  onChange={(event) => setTestName(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" && testName.trim()) saveMutation.mutate({ name: testName.trim() });
+                  }}
+                />
+                <button className="btn btn-primary shrink-0 text-sm" type="button" disabled={saveMutation.isPending || !testName.trim()} onClick={() => saveMutation.mutate({ name: testName.trim() })}>
+                  {saveMutation.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+                  Save
+                </button>
+              </div>
+              {activeItem ? (
+                <button type="button" className="btn btn-secondary mt-2 w-full justify-center text-xs" disabled={saveMutation.isPending} onClick={() => saveMutation.mutate({ name: activeItem.name, updateExisting: true })}>
+                  Update “{activeItem.name}”
+                </button>
+              ) : null}
+              {saveMutation.isError ? <p className="mt-2 text-[0.74rem] text-[color:var(--danger)]">{message(saveMutation.error)}</p> : null}
+            </div>
+          </div>
+        </>
+      ) : null}
+    </div>
+  );
+
   return (
     <div className="flex h-full min-h-0 flex-col bg-[color:var(--bg)]">
-      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[color:var(--border)] bg-[color:var(--card-soft)] px-2 py-1.5">
-        <div className="flex items-center gap-1.5">
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[color:var(--border)] bg-[color:var(--card)] px-3 py-2">
+        <div className="flex min-w-0 items-center gap-2">
           <button
             className="icon-btn"
             type="button"
-            title={historyOpen ? "Hide history" : "Show history"}
+            title={historyOpen ? "Hide sidebar" : "Show sidebar"}
             aria-pressed={historyOpen}
             onClick={() => setHistoryOpen((value) => !value)}
           >
             <PanelLeft className="h-4 w-4" />
           </button>
-          <div className="hidden items-center gap-2 md:flex">
-            <FolderKanban className="h-3.5 w-3.5 text-[color:var(--primary)]" />
-            <p className="font-mono text-[0.68rem] font-bold uppercase tracking-[0.14em] text-[color:var(--faint)]">
-              API Studio
-            </p>
-            <span className="studio-badge">beta</span>
-            {activeItem ? (
-              <span className="ml-2 inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 font-sans text-[0.68rem] font-semibold text-emerald-700">
-                Saved: {activeItem.name}
-                <button type="button" className="hover:underline" onClick={() => setActiveItem(null)} title="Detach">×</button>
-              </span>
-            ) : null}
-          </div>
+          <div className="hidden h-4 w-px bg-[color:var(--border)] sm:block" />
+          <select
+            className="select-field w-auto border-transparent bg-[color:var(--card-soft)] py-1! text-xs font-semibold"
+            value={selectedCollectionID}
+            onChange={(event) => setSelectedCollectionID(event.target.value)}
+            title="Active collection context (used by Save)"
+          >
+            <option value="">Collection: Default</option>
+            {(collectionsQuery.data ?? []).map((c) => (
+              <option key={c.id} value={c.id}>{c.name}</option>
+            ))}
+          </select>
+          <span className={`hidden items-center gap-1.5 rounded-full px-2 py-0.5 text-[0.68rem] font-semibold md:inline-flex ${backendReachable ? "bg-emerald-500/10 text-emerald-700" : "bg-amber-500/10 text-amber-700"}`} title={backendReachable ? "PulseBoard proxy reachable" : "PulseBoard backend offline — local mode (browser-direct execution + localStorage)"}>
+            <span className={`h-1.5 w-1.5 rounded-full ${backendReachable ? "bg-emerald-500" : "bg-amber-500"}`} />
+            {backendReachable ? "Proxy online" : "Local mode (backend offline)"}
+          </span>
         </div>
 
         <div className="flex items-center gap-1.5">
-          <button className="btn btn-ghost text-sm" type="button" title="Generate similar payloads from the last request" onClick={() => void generate()} disabled={aiLoading}>
-            {aiLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
-            Generate
+          <button className="btn btn-ghost text-xs" type="button" title="Generate similar payloads from the last request" onClick={() => void generate()} disabled={aiLoading}>
+            {aiLoading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
+            <span className="hidden sm:inline">AI examples</span>
           </button>
-
-          <div className="relative">
-            <button
-              className="btn btn-secondary text-sm"
-              type="button"
-              title={authenticated ? "Save this request as an API test" : "Sign in to save API tests"}
-              onClick={() => setSaveOpen((value) => !value)}
-            >
-              <Save className="h-4 w-4" /> Save
-            </button>
-
-            {saveOpen ? (
-              <div className="absolute right-0 top-full z-50 mt-1.5 w-80">
-                <div className="workspace-panel p-3">
-                  {authenticated ? (
-                    <>
-                      <p className="text-sm font-bold">Save to collection</p>
-                      <p className="mt-1 text-[0.74rem] text-[color:var(--muted)]">Choose exactly what gets persisted for replay.</p>
-
-                      <div className="mt-3 space-y-2 rounded-md border border-[color:var(--border)] bg-[color:var(--card-soft)] p-2.5">
-                        <label className="studio-toggle-row">
-                          <input type="checkbox" checked={savePayload} onChange={(event) => setSavePayload(event.target.checked)} />
-                          <span>
-                            <span className="block text-[0.78rem] font-semibold">Save API payload + data</span>
-                            <span className="block text-[0.68rem] text-[color:var(--faint)]">URL, headers and body</span>
-                          </span>
-                        </label>
-                        <label className="studio-toggle-row">
-                          <input type="checkbox" checked={saveResponses} onChange={(event) => setSaveResponses(event.target.checked)} />
-                          <span>
-                            <span className="block text-[0.78rem] font-semibold">Save API response</span>
-                            <span className="block text-[0.68rem] text-[color:var(--faint)]">Last response + status & time{response ? "" : " (run first)"}</span>
-                          </span>
-                        </label>
-                      </div>
-
-                      <label className="mt-3 block text-[0.7rem] font-semibold uppercase tracking-wider text-[color:var(--faint)]">Target collection</label>
-                      <select
-                        className="select-field mt-1 py-1.5! text-[0.8rem]"
-                        value={selectedCollectionID}
-                        onChange={(event) => setSelectedCollectionID(event.target.value)}
-                      >
-                        <option value="">Auto (default / new collection)</option>
-                        {(collectionsQuery.data ?? []).map((c) => (
-                          <option key={c.id} value={c.id}>{c.name}</option>
-                        ))}
-                      </select>
-
-                      <div className="mt-3 flex gap-2">
-                        <input
-                          className="input-field min-w-0 flex-1 text-[0.82rem]"
-                          value={testName}
-                          placeholder="Name, e.g. create order"
-                          onChange={(event) => setTestName(event.target.value)}
-                          onKeyDown={(event) => {
-                            if (event.key === "Enter" && testName.trim()) saveMutation.mutate({ name: testName.trim() });
-                          }}
-                        />
-                        <button
-                          className="btn btn-primary shrink-0 text-sm"
-                          type="button"
-                          disabled={saveMutation.isPending || !testName.trim()}
-                          onClick={() => saveMutation.mutate({ name: testName.trim() })}
-                        >
-                          {saveMutation.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
-                          Save
-                        </button>
-                      </div>
-                      {activeItem ? (
-                        <button
-                          type="button"
-                          className="btn btn-secondary mt-2 w-full justify-center text-xs"
-                          disabled={saveMutation.isPending}
-                          onClick={() => saveMutation.mutate({ name: activeItem.name, updateExisting: true })}
-                        >
-                          Update existing “{activeItem.name}”
-                        </button>
-                      ) : null}
-                      {saveMutation.isError ? <p className="mt-2 text-[0.74rem] text-[color:var(--danger)]">{message(saveMutation.error)}</p> : null}
-                    </>
-                  ) : (
-                    <>
-                      <p className="text-sm font-bold">Sign in to save tests</p>
-                      <p className="mt-1 text-[0.74rem] text-[color:var(--muted)]">Save API test requests and their responses, then replay them whenever you need.</p>
-                      <div className="mt-3 grid gap-2">
-                        <a href="/login" className="btn btn-primary w-full justify-center text-sm">Sign in</a>
-                        <a href="/register" className="btn btn-secondary w-full justify-center text-sm">Create account</a>
-                      </div>
-                    </>
-                  )}
-                </div>
-              </div>
-            ) : null}
-          </div>
         </div>
       </div>
 
@@ -699,7 +873,7 @@ export function ApiWorkspace() {
                 onCloseMobile={() => setHistoryOpen(false)}
                 collections={collectionsQuery.data ?? []}
                 collectionsLoading={collectionsQuery.isLoading}
-                collectionItems={collectionItems}
+                collectionItems={sidebarCollectionItems}
                 onCreateCollection={(name) => createCollectionMutation.mutate(name)}
                 onLoadCollectionItems={(id) => void loadCollectionItems(id)}
                 onLoadCollectionItem={loadCollectionItem}
@@ -732,7 +906,7 @@ export function ApiWorkspace() {
                 onCloseMobile={() => setHistoryOpen(false)}
                 collections={collectionsQuery.data ?? []}
                 collectionsLoading={collectionsQuery.isLoading}
-                collectionItems={collectionItems}
+                collectionItems={sidebarCollectionItems}
                 onCreateCollection={(name) => createCollectionMutation.mutate(name)}
                 onLoadCollectionItems={(id) => void loadCollectionItems(id)}
                 onLoadCollectionItem={loadCollectionItem}
@@ -759,6 +933,7 @@ export function ApiWorkspace() {
             onDismissError={() => setSendError(null)}
             runner={runner}
             onRunnerChange={setRunner}
+            saveSlot={saveControl}
             onShare={openShare}
             onCopyCurl={() => copyText(buildCurl(request), "cURL command")}
           />

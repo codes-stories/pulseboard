@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { Braces, Check, ChevronDown, Copy, Eraser, Eye, EyeOff, Loader2, Monitor, Plus, Send, Server, Share2, Terminal, Wand2, X } from "lucide-react";
 import type { AuthState, BodyState, BodyType, KVRow, RequestState } from "./workspace-types";
@@ -26,6 +26,7 @@ interface RequestBuilderProps {
   onDismissError: () => void;
   runner: "server" | "local";
   onRunnerChange: (runner: "server" | "local") => void;
+  saveSlot?: ReactNode;
   onShare: () => void;
   onCopyCurl: () => void;
 }
@@ -49,6 +50,7 @@ export function RequestBuilder({
   onDismissError,
   runner,
   onRunnerChange,
+  saveSlot,
   onShare,
   onCopyCurl,
 }: Readonly<RequestBuilderProps>) {
@@ -104,6 +106,7 @@ export function RequestBuilder({
             </button>
           ) : null}
 
+          {saveSlot}
           <button
             className="studio-send-btn shrink-0"
             type="button"

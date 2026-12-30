@@ -178,6 +178,7 @@ export interface APICollectionItem {
   save_responses: boolean;
   created_at: string;
   updated_at: string;
+  last_response?: { status: number; body: string; duration_ms: number; at: number };
 }
 
 export interface APICollectionRun {
