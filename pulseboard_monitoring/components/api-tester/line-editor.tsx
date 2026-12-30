@@ -23,20 +23,24 @@ export function LineEditor({ value, onChange, placeholder, minRows = 8 }: Readon
   }
 
   return (
-    <div className="editor-wrap thin-scroll">
-      <div ref={gutterRef} className="editor-gutter" aria-hidden="true">
+    <div className="flex h-full min-h-[220px] w-full flex-1 overflow-hidden rounded-lg border border-[color:var(--border)] bg-[#0f1117] font-mono text-xs leading-6">
+      <div
+        ref={gutterRef}
+        aria-hidden="true"
+        className="w-11 shrink-0 select-none overflow-hidden border-r border-white/10 bg-[#161920] py-3 pr-2 text-right text-white/40"
+      >
         {gutterLines.map((line) => (
-          <div key={line}>{line}</div>
+          <div key={line} className="h-6 leading-6">{line}</div>
         ))}
       </div>
       <textarea
         ref={inputRef}
-        className="editor-input thin-scroll"
         value={value}
         placeholder={placeholder}
         spellCheck={false}
         onChange={(event) => onChange(event.target.value)}
         onScroll={syncScroll}
+        className="h-full min-h-[220px] min-w-0 flex-1 resize-none overflow-auto bg-transparent px-3 py-3 font-mono text-xs leading-6 text-gray-100 outline-none placeholder:text-gray-500"
       />
     </div>
   );

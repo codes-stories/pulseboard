@@ -31,6 +31,7 @@ import { Dropdown } from "./dropdown";
 import { applyEnvironmentToURL, DEFAULT_ENVIRONMENTS } from "./environment";
 import { METHODS } from "./helpers";
 import { PerformanceModal } from "./performance-modal";
+import { ActivityRail } from "./activity-rail";
 import {
   deleteLocalCollection,
   deleteLocalItem,
@@ -152,7 +153,7 @@ function clamp(value: number, min: number, max: number): number {
 }
 
 export function ApiWorkspace() {
-  const { status: authStatus } = useAuth();
+  const { status: authStatus, user, logout } = useAuth();
   const authenticated = authStatus === "authenticated";
   const queryClient = useQueryClient();
 
@@ -724,6 +725,9 @@ export function ApiWorkspace() {
     void sendWith(nextRequest);
   }
 
+  const activeCollectionName = collectionsQuery.data.find((c) => c.id === selectedCollectionID)?.name ?? "Default";
+  const currentStatusLabel = `Viewing ${request.method} ${shortURL(request.url).slice(0, 44) || "/"}`;
+
   const sidebarCollectionItems = (() => {
     const out: Record<string, APICollectionItem[]> = {};
     const colIDs = new Set([...collectionsQuery.data.map((c) => c.id), ...Object.keys(collectionItems), ...localItems.map((i) => i.collection_id)]);
@@ -941,6 +945,26 @@ export function ApiWorkspace() {
 
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto lg:flex-row lg:overflow-hidden">
+        <div className="hidden h-full shrink-0 lg:block">
+          <ActivityRail
+            roomId={selectedCollectionID || "default"}
+            collectionName={activeCollectionName}
+            collectionNames={collectionsQuery.data.map((c) => ({ id: c.id, name: c.name }))}
+            selectedCollectionID={selectedCollectionID}
+            onSelectCollection={setSelectedCollectionID}
+            user={user}
+            authenticated={authenticated}
+            onLogout={() => void logout()}
+            onSignIn={() => { window.location.href = "/login"; }}
+            apiBaseUrl={(process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8080").replace(/\/+$/, "")}
+            currentStatusLabel={currentStatusLabel}
+            saveResponses={saveResponses}
+            savePayload={savePayload}
+            onToggleSavePayload={setSavePayload}
+            onToggleSaveResponses={setSaveResponses}
+            historyCount={history.length}
+          />
+        </div>
         {historyOpen && isWide ? (
           <>
             <div className="hidden min-h-0 shrink-0 border-r border-[color:var(--border)] lg:block" style={{ width: historyWidth }}>

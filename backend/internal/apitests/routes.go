@@ -34,6 +34,8 @@ func (m *Module) ToolRoutes(jwtSecret string) http.Handler {
 	r.With(authmw.RateLimit(payloadLimiter, nil)).Post("/ai/payload", m.handler.GeneratePayloads)
 	termLimiter := authmw.NewMemoryRateLimiter(30, time.Minute)
 	r.With(authmw.RateLimit(termLimiter, nil)).Post("/terminal", m.handler.RunTerminal)
+	presenceLimiter := authmw.NewMemoryRateLimiter(60, time.Minute)
+	r.With(authmw.RateLimit(presenceLimiter, nil)).Post("/presence", m.handler.PresenceHeartbeat)
 
 	return r
 }
