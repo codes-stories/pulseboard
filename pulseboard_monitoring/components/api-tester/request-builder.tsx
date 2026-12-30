@@ -1,14 +1,15 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { WandSparkles } from "lucide-react";
 import { Braces, Check, Copy, Eraser, Eye, EyeOff, Plus, Share2, SquareTerminal, Terminal, Wand2, X } from "lucide-react";
 import type { AuthState, BodyState, BodyType, KVRow, RequestState } from "./workspace-types";
-import { COMMON_HEADERS, classifyTarget, emptyKV, prettyJSON, shortURL, targetLabel, targetTone } from "./helpers";
+import { BODY_MIME, COMMON_HEADERS, classifyTarget, emptyKV, prettyJSON, shortURL, targetLabel, targetTone } from "./helpers";
 import { KeyValueTable } from "./key-value-table";
 import { CookieEditor } from "./cookie-editor";
 import { LineEditor } from "./line-editor";
+import { Upload, File as FileIcon, Trash2 } from "lucide-react";
 import { parseCurl } from "./curl-utils";
 
 export type RequestTab = "params" | "query" | "headers" | "body" | "content-type" | "auth" | "cookies";
@@ -136,7 +137,7 @@ export function RequestBuilder({
         </div>
       ) : null}
 
-      <div className="workspace-tabs" role="tablist" aria-label="Request configuration">
+      <div className="workspace-tabs thin-scroll flex-nowrap overflow-x-auto" role="tablist" aria-label="Request configuration">
         <Tab label="Params" count={pathParamCount} active={tab === "params"} onClick={() => onTabChange("params")} />
         <Sep />
         <Tab label="Query" count={queryCount} active={tab === "query"} onClick={() => onTabChange("query")} />
@@ -237,27 +238,25 @@ function Sep() {
   return <span className="tab-sep" aria-hidden="true" />;
 }
 
-const CONTENT_TYPES: Array<{ value: BodyType; label: string; header: string | null; hint: string }> = [
-  { value: "none", label: "No body", header: null, hint: "Send without a request body." },
-  { value: "json", label: "JSON", header: "application/json", hint: "Structured data; formatted with the body editor." },
-  { value: "form", label: "URL-encoded", header: "application/x-www-form-urlencoded", hint: "key=value pairs, one per line." },
-  { value: "text", label: "Plain text", header: "text/plain", hint: "Send the body verbatim as text." },
+export const BODY_EDITOR_TYPES: Array<{ value: BodyType; label: string; header: string | null; hint: string }> = [
+  { value: "json", label: "JSON", header: "application/json", hint: "Structured JSON with Format & validation." },
+  { value: "text", label: "Text", header: "text/plain", hint: "Plain text payload verbatim." },
+  { value: "xml", label: "XML", header: "application/xml", hint: "XML documents / SOAP payloads." },
+  { value: "html", label: "HTML", header: "text/html", hint: "Raw HTML markup body." },
+  { value: "form", label: "Form", header: "application/x-www-form-urlencoded", hint: "key=value pairs, one per line." },
+  { value: "graphql", label: "GraphQL", header: "application/json", hint: "GraphQL query (wrapped into {query}) or {query, variables} JSON." },
+  { value: "binary", label: "Binary", header: "application/octet-stream", hint: "Upload a file — sent as raw bytes." },
+  { value: "none", label: "None", header: null, hint: "No request body." },
 ];
 
 function ContentTypePanel({ body, onChange, onGoToBody }: Readonly<{ body: BodyState; onChange: (body: BodyState) => void; onGoToBody: () => void }>) {
   return (
     <div className="space-y-4">
       <div>
-        <p className="mb-2 text-[0.72rem] font-bold uppercase tracking-wider text-[color:var(--faint)]">Request body type</p>
+        <p className="mb-2 text-[0.72rem] font-bold uppercase tracking-wider text-[color:var(--faint)]">Request body editor</p>
         <div className="grid gap-2 sm:grid-cols-2">
-          {CONTENT_TYPES.map((type) => (
-            <button
-              key={type.value}
-              className="content-type-option"
-              type="button"
-              aria-pressed={body.type === type.value}
-              onClick={() => onChange({ ...body, type: type.value })}
-            >
+          {BODY_EDITOR_TYPES.map((type) => (
+            <button key={type.value} className="content-type-option" type="button" aria-pressed={body.type === type.value} onClick={() => onChange({ ...body, type: type.value })}>
               <span>{type.label}</span>
               {type.header ? <code>{type.header}</code> : null}
               <span className="mt-0.5 text-[0.68rem] font-normal text-[color:var(--muted)]">{type.hint}</span>
@@ -265,17 +264,10 @@ function ContentTypePanel({ body, onChange, onGoToBody }: Readonly<{ body: BodyS
           ))}
         </div>
       </div>
-
-      <div className="rounded-md border border-[color:var(--border)] bg-[color:var(--card-soft)] px-3 py-2 text-[0.74rem] text-[color:var(--muted)]">
-        {body.type === "none" ? (
-          <>This request is sent without a body. Choose a type to add one.</>
-        ) : (
-          <>
-            The selected type is sent as the <span className="font-mono text-[color:var(--text)]">Content-Type</span> header. Edit the payload in the{" "}
-            <button className="nav-link font-semibold" type="button" onClick={onGoToBody}>Body</button> tab.
-          </>
-        )}
-      </div>
+      <p className="text-[0.74rem] text-[color:var(--muted)]">
+        Also switchable directly inside the{" "}
+        <button className="nav-link font-semibold" type="button" onClick={onGoToBody}>Body</button> tab.
+      </p>
     </div>
   );
 }
@@ -404,9 +396,10 @@ function SecretField({
 
 function BodyEditor({ body, onChange }: Readonly<{ body: BodyState; onChange: (body: BodyState) => void }>) {
   const [copied, setCopied] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
 
   function copy() {
-    navigator.clipboard.writeText(body.text).then(
+    navigator.clipboard.writeText(body.type === "binary" ? body.binary?.dataBase64 ?? "" : body.text).then(
       () => {
         setCopied(true);
         toast.success("Body copied to clipboard");
@@ -416,58 +409,165 @@ function BodyEditor({ body, onChange }: Readonly<{ body: BodyState; onChange: (b
     );
   }
 
-  return (
-    <div className="flex h-full flex-col gap-2.5">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-[0.72rem] text-[color:var(--faint)]">
-          {body.type === "none"
-            ? "No body selected — set one in the Content-Type tab."
-            : body.type === "json"
-              ? "application/json — payload is parsed as JSON."
-              : body.type === "form"
-                ? "application/x-www-form-urlencoded — one key=value pair per line."
-                : "text/plain — sent verbatim."}
-        </p>
+  const isStructuredText = body.type === "json" || body.type === "xml" || body.type === "html" || body.type === "graphql";
 
-        <div className="flex items-center gap-1">
-          <button
-            className="btn btn-ghost text-sm"
-            type="button"
-            title="Prettify JSON"
-            disabled={body.type !== "json" || !prettyJSON(body.text)}
-            onClick={() => onChange({ ...body, text: prettyJSON(body.text) })}
-          >
-            <Wand2 className="h-3.5 w-3.5" /> Format
-          </button>
-          <button className="icon-btn" type="button" title="Copy body" disabled={!body.text} onClick={copy}>
-            {copied ? <Check className="h-4 w-4 text-[color:var(--success)]" /> : <Copy className="h-4 w-4" />}
-          </button>
-          <button
-            className="btn btn-ghost text-sm"
-            type="button"
-            title="Clear body"
-            disabled={!body.text}
-            onClick={() => onChange({ ...body, text: "" })}
-          >
-            <Eraser className="h-3.5 w-3.5" /> Clear
-          </button>
+  function handleFile(file: File | undefined) {
+    if (!file) return;
+    if (file.size > 4 * 1024 * 1024) {
+      toast.error("Binary body limit is 4 MB");
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const res = String(reader.result ?? "");
+      const base64 = res.includes(",") ? res.slice(res.indexOf(",") + 1) : res;
+      onChange({ type: "binary", text: "", binary: { dataBase64: base64, fileName: file.name, size: file.size } });
+    };
+    reader.readAsDataURL(file);
+  }
+
+  const formRows: KVRow[] = body.text
+    .split("\n")
+    .filter((l) => l.length > 0)
+    .map((line) => {
+      const eq = line.indexOf("=");
+      return { id: String(eq) + line, enabled: true, key: eq >= 0 ? line.slice(0, eq) : line, value: eq >= 0 ? line.slice(eq + 1) : "" };
+    });
+
+  return (
+    <div className="flex h-full min-h-0 flex-col gap-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1 rounded-lg bg-[color:var(--card-soft)] p-0.5">
+          {BODY_EDITOR_TYPES.map((t) => {
+            const active = body.type === t.value || (body.type === "none" && t.value === "none");
+            return (
+              <button
+                key={t.value}
+                type="button"
+                onClick={() => onChange({ ...body, type: t.value })}
+                className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition ${
+                  active ? "bg-[color:var(--card)] text-[color:var(--text)] shadow-sm ring-1 ring-[color:var(--border)]" : "text-[color:var(--muted)] hover:text-[color:var(--text)]"
+                }`}
+                title={t.hint}
+              >
+                {t.label}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          {body.type !== "none" && body.type !== "binary" ? (
+            <span className="hidden rounded bg-[color:var(--card-soft)] px-2 py-0.5 font-mono text-[10px] text-[color:var(--faint)] md:inline">
+              {BODY_MIME[body.type]}
+            </span>
+          ) : null}
+          {body.type === "json" ? (
+            <button className="btn btn-ghost text-xs" type="button" title="Format JSON" disabled={!body.text.trim()} onClick={() => onChange({ ...body, text: prettyJSON(body.text) })}>
+              <Wand2 className="h-3.5 w-3.5" /> Format
+            </button>
+          ) : null}
+          {body.type !== "none" && body.type !== "binary" ? (
+            <>
+              <button className="icon-btn" type="button" title="Copy body" disabled={!body.text} onClick={copy}>
+                {copied ? <Check className="h-4 w-4 text-emerald-600" /> : <Copy className="h-4 w-4" />}
+              </button>
+              <button className="btn btn-ghost text-xs" type="button" disabled={!body.text} onClick={() => onChange({ ...body, text: "" })}>
+                <Eraser className="h-3.5 w-3.5" /> Clear
+              </button>
+            </>
+          ) : null}
         </div>
       </div>
 
       {body.type === "none" ? (
-        <div className="kv-empty min-h-40">
+        <div className="kv-empty min-h-36">
           <Braces className="h-5 w-5" />
-          <span>This request has no body.</span>
+          <span>No body for this request — pick JSON, Text, XML, Form or Binary above.</span>
         </div>
-      ) : (
+      ) : null}
+
+      {isStructuredText ? (
         <div className="min-h-0 flex-1">
           <LineEditor
             value={body.text}
             onChange={(text) => onChange({ ...body, text })}
-            placeholder={body.type === "form" ? "key=value" : body.type === "json" ? '{ "key": "value" }' : "Raw request body…"}
+            placeholder={
+              body.type === "xml"
+                ? "<root>\n  <item>value</item>\n</root>"
+                : body.type === "html"
+                  ? "<section><h1>Hello</h1></section>"
+                  : body.type === "graphql"
+                    ? "{\n  query { viewer { id name } }\n}"
+                    : '{ "key": "value" }'
+            }
           />
         </div>
-      )}
+      ) : null}
+
+      {body.type === "text" ? (
+        <textarea
+          className="min-h-0 flex-1 resize-none rounded-md border border-[color:var(--border)] bg-[color:var(--card)] p-3 font-mono text-xs leading-relaxed text-[color:var(--text)] outline-none focus:border-amber-500"
+          value={body.text}
+          onChange={(e) => onChange({ ...body, text: e.target.value })}
+          placeholder="Type plain text body…"
+          spellCheck={false}
+        />
+      ) : null}
+
+      {body.type === "form" ? (
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          <KeyValueTable
+            rows={formRows}
+            onChange={(rows) => onChange({ ...body, text: rows.filter((r) => r.enabled && r.key.trim()).map((r) => `${r.key}=${r.value}`).join("\n") })}
+            accent="query"
+            keyPlaceholder="field"
+            valuePlaceholder="value"
+          />
+        </div>
+      ) : null}
+
+      {body.type === "binary" ? (
+        <div
+          className="flex flex-1 flex-col items-center justify-center gap-3 rounded-lg border-2 border-dashed border-[color:var(--border)] bg-[color:var(--card-soft)] p-6 text-center transition hover:border-amber-500/60"
+          onDragOver={(e) => e.preventDefault()}
+          onDrop={(e) => {
+            e.preventDefault();
+            handleFile(e.dataTransfer.files?.[0]);
+          }}
+        >
+          <input
+            ref={fileRef}
+            type="file"
+            className="hidden"
+            onChange={(e) => handleFile(e.target.files?.[0])}
+          />
+          {body.binary ? (
+            <>
+              <FileIcon className="h-8 w-8 text-amber-500" />
+              <div>
+                <p className="font-mono text-xs font-bold">{body.binary.fileName}</p>
+                <p className="text-[11px] text-[color:var(--muted)]">{(body.binary.size / 1024).toFixed(1)} KB · sent as application/octet-stream</p>
+              </div>
+              <div className="flex gap-2">
+                <button type="button" className="btn btn-secondary text-xs" onClick={() => fileRef.current?.click()}><Upload className="h-3.5 w-3.5" /> Replace</button>
+                <button type="button" className="btn btn-ghost text-xs text-red-500" onClick={() => onChange({ type: "binary", text: "" })}><Trash2 className="h-3.5 w-3.5" /> Remove</button>
+              </div>
+            </>
+          ) : (
+            <>
+              <Upload className="h-8 w-8 text-[color:var(--faint)]" />
+              <div>
+                <p className="text-sm font-bold">Drop a file here or choose one</p>
+                <p className="mt-0.5 text-xs text-[color:var(--muted)]">Sent as raw bytes (images, PDFs, payloads — max 4 MB)</p>
+              </div>
+              <button type="button" className="btn btn-secondary text-xs" onClick={() => fileRef.current?.click()}>
+                Choose file
+              </button>
+            </>
+          )}
+        </div>
+      ) : null}
     </div>
   );
 }

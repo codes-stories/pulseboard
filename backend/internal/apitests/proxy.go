@@ -3,6 +3,8 @@ package apitests
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +12,7 @@ import (
 	"math/rand"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strconv"
 	"strings"
@@ -114,8 +117,40 @@ func (s *Service) SendRequest(ctx context.Context, req ProxyRequest) (*ProxyResp
 		httpRequest.Header.Set(canonical, value)
 	}
 
-	client := s.proxyClient(validateURL, allowPrivate)
+	client := s.proxyClient(validateURL, allowPrivate, req.CollectTiming)
+	// Decode binary body from base64 when binary_body is set.
+	if req.BinaryBody && len(body) > 0 {
+		decoded, decErr := base64.StdEncoding.DecodeString(strings.TrimSpace(string(body)))
+		if decErr != nil {
+			return nil, ErrInvalidInput
+		}
+		binReq, binErr := http.NewRequestWithContext(ctx, method, pinnedURL, bytes.NewReader(decoded))
+		if binErr != nil {
+			return nil, ErrInvalidInput
+		}
+		binReq.Header = httpRequest.Header.Clone()
+		httpRequest = binReq
+		if httpRequest.Header.Get("Content-Type") == "" {
+			httpRequest.Header.Set("Content-Type", "application/octet-stream")
+		}
+	}
+
 	start := time.Now()
+	var dnsStart, dnsDone, connStart, connDone, tlsStart, tlsDone, firstByte time.Time
+	traceCtx := ctx
+	if req.CollectTiming {
+		trace := &httptrace.ClientTrace{
+			DNSStart:             func(httptrace.DNSStartInfo) { dnsStart = time.Now() },
+			DNSDone:              func(httptrace.DNSDoneInfo) { dnsDone = time.Now() },
+			ConnectStart:         func(string, string) { connStart = time.Now() },
+			ConnectDone:          func(string, string, error) { connDone = time.Now() },
+			TLSHandshakeStart:    func() { tlsStart = time.Now() },
+			TLSHandshakeDone:     func(tls.ConnectionState, error) { tlsDone = time.Now() },
+			GotFirstResponseByte: func() { firstByte = time.Now() },
+		}
+		traceCtx = httptrace.WithClientTrace(ctx, trace)
+		httpRequest = httpRequest.WithContext(traceCtx)
+	}
 	response, err := client.Do(httpRequest)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
@@ -149,14 +184,45 @@ func (s *Service) SendRequest(ctx context.Context, req ProxyRequest) (*ProxyResp
 		}
 	}
 
-	return &ProxyResponse{
+	resp := &ProxyResponse{
 		Status:     response.StatusCode,
 		StatusText: response.Status,
 		Headers:    headers,
 		Body:       string(responseBody),
 		DurationMS: durationMS,
 		Truncated:  truncated,
-	}, nil
+	}
+	if req.CollectTiming {
+		ms := func(d time.Duration) int64 {
+			if d < 0 {
+				return 0
+			}
+			return d.Milliseconds()
+		}
+		var dnsMs, connMs, tlsMs, ttfbMs int64
+		if !dnsStart.IsZero() && !dnsDone.IsZero() {
+			dnsMs = ms(dnsDone.Sub(dnsStart))
+		}
+		if !connStart.IsZero() && !connDone.IsZero() {
+			connMs = ms(connDone.Sub(connStart))
+		}
+		if !tlsStart.IsZero() && !tlsDone.IsZero() {
+			tlsMs = ms(tlsDone.Sub(tlsStart))
+		}
+		if !firstByte.IsZero() {
+			ttfbMs = ms(firstByte.Sub(start))
+		}
+		resp.Timing = &ProxyTiming{
+			QueueMS:    0,
+			DNSMS:      dnsMs,
+			ConnectMS:  connMs,
+			TLSMS:      tlsMs,
+			TTFBMS:     ttfbMs,
+			DownloadMS: max(0, durationMS-ttfbMs),
+			TotalMS:    durationMS,
+		}
+	}
+	return resp, nil
 }
 
 // resolveAllowPrivate decides whether private targets are permitted for this
@@ -245,10 +311,14 @@ func (s *Service) safeTransport(allowPrivate bool) *http.Transport {
 	return transport
 }
 
-func (s *Service) proxyClient(validateURL func(string) (string, error), allowPrivate bool) *http.Client {
+func (s *Service) proxyClient(validateURL func(string) (string, error), allowPrivate bool, freshConn bool) *http.Client {
+	tr := s.safeTransport(allowPrivate)
+	if freshConn {
+		tr.DisableKeepAlives = true
+	}
 	return &http.Client{
 		Timeout:   s.config.ProxyTimeout + 5*time.Second,
-		Transport: s.safeTransport(allowPrivate),
+		Transport: tr,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= maxRedirects {
 				return errors.New("too many redirects")

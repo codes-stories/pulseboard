@@ -19,11 +19,18 @@ export interface AuthState {
   apiKeyIn: "header" | "query";
 }
 
-export type BodyType = "none" | "json" | "text" | "form";
+export type BodyType = "none" | "json" | "text" | "xml" | "html" | "form" | "graphql" | "binary";
+
+export interface BinaryBody {
+  dataBase64: string;
+  fileName: string;
+  size: number;
+}
 
 export interface BodyState {
   type: BodyType;
   text: string;
+  binary?: BinaryBody;
 }
 
 export interface RequestState {

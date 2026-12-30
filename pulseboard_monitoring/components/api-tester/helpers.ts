@@ -1,5 +1,5 @@
 import type { HTTPMethod } from "@/lib/types";
-import type { AuthState, BodyState, KVRow, RequestState } from "./workspace-types";
+import type { AuthState, BodyState, BodyType, KVRow, RequestState } from "./workspace-types";
 
 export const METHODS: HTTPMethod[] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
 
@@ -245,19 +245,46 @@ interface BodyResult {
   headers?: Record<string, string>;
 }
 
+export const BODY_MIME: Record<BodyType, string | null> = {
+  none: null,
+  json: "application/json",
+  text: "text/plain",
+  xml: "application/xml",
+  html: "text/html",
+  form: "application/x-www-form-urlencoded",
+  graphql: "application/json",
+  binary: "application/octet-stream",
+};
+
 export function bodyForSend(body: BodyState): BodyResult {
-  if (body.type === "none" || !body.text.trim()) return {};
-  if (body.type === "json") return { body: encodeBody(body.text) };
+  if (body.type === "none") return {};
+  if (body.type === "binary") {
+    if (!body.binary?.dataBase64) return {};
+    return { body: body.binary.dataBase64, headers: { "Content-Type": BODY_MIME.binary! } };
+  }
   if (body.type === "form") {
+    if (!body.text.trim()) return {};
     const params = new URLSearchParams();
     for (const line of body.text.split("\n")) {
       const eq = line.indexOf("=");
       if (eq <= 0) continue;
       params.append(line.slice(0, eq).trim(), line.slice(eq + 1).trim());
     }
-    return { body: params.toString(), headers: { "Content-Type": "application/x-www-form-urlencoded" } };
+    return { body: params.toString(), headers: { "Content-Type": BODY_MIME.form! } };
   }
-  return { body: body.text };
+  if (body.type === "graphql") {
+    let queryText = body.text;
+    try {
+      const parsed = JSON.parse(body.text);
+      queryText = JSON.stringify(parsed);
+    } catch {
+      queryText = JSON.stringify({ query: body.text });
+    }
+    return { body: queryText, headers: { "Content-Type": BODY_MIME.graphql! } };
+  }
+  if (!body.text.trim()) return {};
+  if (body.type === "json") return { body: encodeBody(body.text), headers: { "Content-Type": BODY_MIME.json! } };
+  return { body: body.text, headers: { "Content-Type": BODY_MIME[body.type] ?? "text/plain" } };
 }
 
 export interface BuiltRequest {
@@ -265,9 +292,11 @@ export interface BuiltRequest {
   url: string;
   headers: Record<string, string>;
   body?: unknown;
+  collect_timing?: boolean;
+  binary_body?: boolean;
 }
 
-export function buildProxyRequest(request: RequestState): BuiltRequest {
+export function buildProxyRequest(request: RequestState, opts?: { collectTiming?: boolean }): BuiltRequest {
   const headers = headersObject(request.headers);
   const cookie = cookieHeader(request.cookies);
   const { headers: authHeaders, url } = applyAuth(request.auth, applyPathParams(request.url, request.pathParams));
@@ -282,6 +311,8 @@ export function buildProxyRequest(request: RequestState): BuiltRequest {
       ...(cookie ? { Cookie: cookie } : {}),
     },
     body,
+    collect_timing: opts?.collectTiming || undefined,
+    binary_body: request.body.type === "binary" ? true : undefined,
   };
 }
 

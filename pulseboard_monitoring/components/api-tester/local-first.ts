@@ -101,7 +101,7 @@ export async function sendDirectBrowser(state: RequestState, signal?: AbortSigna
   const response = await fetch(url, {
     method: state.method,
     headers,
-    body: state.method === "GET" || state.method === "HEAD" ? undefined : body !== undefined ? (typeof body === "string" ? body : JSON.stringify(body)) : undefined,
+    body: state.method === "GET" || state.method === "HEAD" ? undefined : body !== undefined ? (state.body.type === "binary" && typeof body === "string" ? (Uint8Array.from(atob(body), (c) => c.charCodeAt(0))) : typeof body === "string" ? body : JSON.stringify(body)) : undefined,
     signal,
   });
   const text = await response.text();

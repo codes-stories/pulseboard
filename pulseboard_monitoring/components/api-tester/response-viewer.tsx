@@ -23,6 +23,8 @@ interface ResponseViewerProps {
   receivedAt: number | null;
   tab: ResponseTab;
   onTabChange: (tab: ResponseTab) => void;
+  collectTiming: boolean;
+  onOpenPerformance: () => void;
 }
 
 function useCopy(): [string, (text: string, label: string) => void] {
@@ -54,7 +56,7 @@ function CopyButton({ copied, onCopy }: Readonly<{ copied: boolean; onCopy: () =
   );
 }
 
-export function ResponseViewer({ response, sending, requestMethod, requestURL, receivedAt, tab, onTabChange }: Readonly<ResponseViewerProps>) {
+export function ResponseViewer({ response, sending, requestMethod, requestURL, receivedAt, tab, onTabChange, collectTiming, onOpenPerformance }: Readonly<ResponseViewerProps>) {
   const [search, setSearch] = useState("");
   const [expansion, setExpansion] = useState<ExpansionSignal | null>(null);
   const [copiedKey, copy] = useCopy();
@@ -126,7 +128,7 @@ export function ResponseViewer({ response, sending, requestMethod, requestURL, r
         <div className="flex min-w-0 items-center gap-3">
           <div className="flex items-baseline gap-1.5">
             <span className={`font-mono text-2xl font-bold leading-none ${tone}`}>{response.status}</span>
-            <span className="font-mono text-[0.8rem] text-[color:var(--muted)]">{response.status_text}</span>
+            <span className="font-mono text-[0.8rem] text-[color:var(--muted)]">{response.status_text.replace(/^\d{3}\s*/, "")}</span>
           </div>
           <span className="hidden h-4 w-px bg-[color:var(--border)] sm:block" />
           <div className="hidden min-w-0 items-center gap-2 sm:flex">
@@ -143,6 +145,14 @@ export function ResponseViewer({ response, sending, requestMethod, requestURL, r
             <Activity className="h-3 w-3" /> {formatBytes(size)}
           </span>
           <span className="hidden text-[color:var(--faint)] xl:inline">{receivedAt ? formatClock(receivedAt) : "—"}</span>
+          <button
+            type="button"
+            onClick={onOpenPerformance}
+            className="inline-flex items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 font-semibold text-amber-600 hover:bg-amber-500/20"
+            title="Open performance & latency breakdown"
+          >
+            <Gauge className="h-3 w-3" /> Perf{collectTiming && response.timing ? ` · ${response.timing.ttfb_ms}ms TTFB` : ""}
+          </button>
           <button
             type="button"
             className="icon-btn"
@@ -172,12 +182,16 @@ export function ResponseViewer({ response, sending, requestMethod, requestURL, r
         <Tab label="Raw" active={tab === "raw"} onClick={() => onTabChange("raw")} />
         <Sep />
         <Tab label="Preview" active={tab === "preview"} onClick={() => onTabChange("preview")} />
+        <span className="tab-sep" aria-hidden="true" />
+        <button type="button" className="workspace-tab text-amber-600 font-bold" onClick={onOpenPerformance} title="Open performance & timing breakdown popup">
+          <Gauge className="h-3.5 w-3.5" /> Performance
+        </button>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto thin-scroll">
+      <div className="min-h-0 flex-1 overflow-y-auto thin-scroll overscroll-contain">
         {tab === "body" ? (
           json ? (
-            <div className="flex h-full flex-col">
+            <div className="flex min-h-full flex-col">
               <div className="flex items-center gap-1.5 border-b border-[color:var(--border)] bg-[color:var(--card-soft)] p-1.5">
                 <div className="relative flex-1">
                   <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[color:var(--faint)]" />
@@ -197,12 +211,12 @@ export function ResponseViewer({ response, sending, requestMethod, requestURL, r
                 </button>
                 <CopyButton copied={copiedKey === "body"} onCopy={() => copy(response.body, "body")} />
               </div>
-              <div className="min-h-0 flex-1 overflow-hidden">
+              <div>
                 <JSONViewer value={JSON.parse(response.body)} search={search} expansion={expansion} />
               </div>
             </div>
           ) : (
-            <div className="flex h-full flex-col">
+            <div className="flex min-h-full flex-col">
               <div className="flex items-center justify-between gap-2 border-b border-[color:var(--border)] bg-[color:var(--card-soft)] p-1.5">
                 <p className="px-1 font-mono text-[0.68rem] font-bold uppercase tracking-wider text-[color:var(--faint)]">Text body</p>
                 <CopyButton copied={copiedKey === "body"} onCopy={() => copy(response.body, "body")} />
@@ -215,7 +229,7 @@ export function ResponseViewer({ response, sending, requestMethod, requestURL, r
         ) : null}
 
         {tab === "raw" ? (
-          <div className="flex h-full flex-col">
+          <div className="flex min-h-full flex-col">
             <div className="flex items-center justify-between gap-2 border-b border-[color:var(--border)] bg-[color:var(--card-soft)] p-1.5">
               <p className="px-1 font-mono text-[0.68rem] font-bold uppercase tracking-wider text-[color:var(--faint)]">Raw response</p>
               <div className="flex items-center gap-1">
@@ -278,7 +292,7 @@ export function ResponseViewer({ response, sending, requestMethod, requestURL, r
               title="Response preview"
             />
           ) : (
-            <div className="flex h-full flex-col">
+            <div className="flex min-h-full flex-col">
               <div className="flex items-center gap-2 border-b border-[color:var(--border)] bg-[color:var(--card-soft)] p-1.5">
                 <Eye className="h-3.5 w-3.5 text-[color:var(--faint)]" />
                 <p className="px-1 font-mono text-[0.68rem] font-bold uppercase tracking-wider text-[color:var(--faint)]">

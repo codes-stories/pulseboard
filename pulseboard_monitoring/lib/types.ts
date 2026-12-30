@@ -100,6 +100,8 @@ export interface ProxyRequest {
   body?: unknown;
   timeout_ms?: number;
   allow_private?: boolean;
+  collect_timing?: boolean;
+  binary_body?: boolean;
 }
 
 export interface ProxyResponse {
@@ -109,6 +111,15 @@ export interface ProxyResponse {
   body: string;
   duration_ms: number;
   truncated?: boolean;
+  timing?: {
+    queue_ms: number;
+    dns_ms: number;
+    connect_ms: number;
+    tls_ms: number;
+    ttfb_ms: number;
+    download_ms: number;
+    total_ms: number;
+  };
 }
 
 export interface PayloadRequest {

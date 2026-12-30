@@ -30,6 +30,7 @@ import { TerminalPanel } from "./terminal-panel";
 import { Dropdown } from "./dropdown";
 import { applyEnvironmentToURL, DEFAULT_ENVIRONMENTS } from "./environment";
 import { METHODS } from "./helpers";
+import { PerformanceModal } from "./performance-modal";
 import {
   deleteLocalCollection,
   deleteLocalItem,
@@ -184,6 +185,8 @@ export function ApiWorkspace() {
   const [backendReachable, setBackendReachable] = useState(true);
   const [terminalOpen, setTerminalOpen] = useState(false);
   const [envPreset, setEnvPreset] = useState("");
+  const [collectTiming, setCollectTiming] = useState(false);
+  const [perfModalOpen, setPerfModalOpen] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
   const [shareIncludeCreds, setShareIncludeCreds] = useState(false);
   const [shareIncludeResp, setShareIncludeResp] = useState(true);
@@ -259,7 +262,7 @@ export function ApiWorkspace() {
   }, []);
 
   const sendWith = useCallback(
-    async (override: RequestState | null) => {
+    async (override: RequestState | null, forceTiming?: boolean) => {
       const current = override ?? requestRef.current;
       if (!current.url.trim()) {
         setSendError("Enter a URL to test.");
@@ -270,7 +273,8 @@ export function ApiWorkspace() {
       setActiveHistoryId(null);
       const controller = new AbortController();
       controllerRef.current = controller;
-      const built = buildProxyRequest(current);
+      const withTiming = forceTiming ?? collectTiming;
+      const built = buildProxyRequest(current, { collectTiming: withTiming });
       try {
         let result: ProxyResponse;
         let usedDirect = false;
@@ -322,7 +326,7 @@ export function ApiWorkspace() {
         controllerRef.current = null;
       }
     },
-    [pushHistory, activeItem, saveResponses, queryClient],
+    [pushHistory, activeItem, saveResponses, queryClient, collectTiming],
   );
 
   const send = useCallback(() => {
@@ -1065,9 +1069,26 @@ export function ApiWorkspace() {
             receivedAt={receivedAt}
             tab={responseTab}
             onTabChange={setResponseTab}
+            collectTiming={collectTiming}
+            onOpenPerformance={() => setPerfModalOpen(true)}
           />
         </div>
       </div>
+
+      <PerformanceModal
+        open={perfModalOpen}
+        onClose={() => setPerfModalOpen(false)}
+        response={response}
+        method={request.method}
+        url={request.url}
+        enabled={collectTiming}
+        onToggleEnabled={setCollectTiming}
+        onRunWithTiming={() => {
+          setCollectTiming(true);
+          void sendWith(null, true);
+        }}
+        running={sending}
+      />
 
       {terminalOpen ? (
         <TerminalPanel
