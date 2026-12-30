@@ -77,7 +77,7 @@ export function HistorySidebar({
   return (
     <div className="flex h-full min-h-0 flex-col border-r border-[color:var(--border)] bg-[color:var(--bg)]">
       <div className="flex items-center justify-between gap-2 border-b border-[color:var(--border)] px-2 py-1.5">
-        <div className="flex items-center gap-1 rounded-md bg-[color:var(--card-soft)] p-0.5">
+        <div className="flex min-w-0 flex-1 items-center gap-0.5 rounded-md bg-[color:var(--card-soft)] p-0.5">
           <SidebarTabButton label="History" icon={<History className="h-3.5 w-3.5" />} active={tab === "history"} onClick={() => setTab("history")} />
           <SidebarTabButton label="Saved" icon={<FolderOpen className="h-3.5 w-3.5" />} active={tab === "saved"} onClick={() => setTab("saved")} />
           <SidebarTabButton label="Collection" icon={<Layers className="h-3.5 w-3.5" />} active={tab === "collections"} onClick={() => setTab("collections")} />
@@ -331,7 +331,7 @@ export function HistorySidebar({
 function SidebarTabButton({ label, icon, active, onClick }: Readonly<{ label: string; icon: ReactNode; active: boolean; onClick: () => void }>) {
   return (
     <button
-      className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[0.72rem] font-semibold transition-colors ${active ? "bg-[color:var(--card)] text-[color:var(--text)] shadow-sm" : "text-[color:var(--muted)] hover:text-[color:var(--text)]"}`}
+      className={`flex min-w-0 flex-1 items-center justify-center gap-1 rounded-md px-1.5 py-1 text-[0.72rem] font-semibold transition-colors ${active ? "bg-[color:var(--card)] text-[color:var(--text)] shadow-sm" : "text-[color:var(--muted)] hover:text-[color:var(--text)]"}`}
       type="button"
       aria-pressed={active}
       onClick={onClick}

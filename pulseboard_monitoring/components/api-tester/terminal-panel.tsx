@@ -33,6 +33,20 @@ export function TerminalPanel({
   const [busy, setBusy] = useState(false);
   const lastCurlRef = useRef("");
   const inputRef = useRef<HTMLInputElement>(null);
+  const outputRef = useRef<HTMLDivElement>(null);
+  const followRef = useRef(false);
+
+  // Only auto-scroll when running a command AND user is near bottom with no active text selection.
+  function maybeScrollBottom() {
+    const el = outputRef.current;
+    if (!el) return;
+    const selection = window.getSelection();
+    if (selection && !selection.isCollapsed) return;
+    if (followRef.current) {
+      el.scrollTop = el.scrollHeight;
+      followRef.current = false;
+    }
+  }
 
   function push(kind: TerminalLine["kind"], text: string) {
     setLines((prev) => [...prev.slice(-200), { id: Math.random().toString(36).slice(2, 10), kind, text }]);
@@ -41,6 +55,11 @@ export function TerminalPanel({
   async function run() {
     const cmd = command.trim();
     if (!cmd || busy) return;
+    const el = outputRef.current;
+    if (el) {
+      followRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+      if (!followRef.current) followRef.current = true; // follow the command you just sent
+    }
     push("cmd", `$ ${cmd}`);
     setCommand("");
     if (cmd === "clear") {
@@ -87,6 +106,7 @@ export function TerminalPanel({
       }
     } finally {
       setBusy(false);
+      window.setTimeout(maybeScrollBottom, 20);
     }
   }
 
@@ -120,8 +140,13 @@ export function TerminalPanel({
       </div>
 
       <div
-        className="flex min-h-0 flex-1 flex-col overflow-y-auto p-3 font-mono text-xs leading-relaxed"
+        ref={outputRef}
+        className="thin-scroll flex min-h-0 flex-1 flex-col overflow-y-auto p-3 font-mono text-xs leading-relaxed"
         onClick={() => inputRef.current?.focus()}
+        onWheel={(e) => {
+          // Scrolling up disengages follow mode so reading/copying history is never disturbed.
+          if (e.deltaY < 0) followRef.current = false;
+        }}
       >
         {lines.map((l) => (
           <pre key={l.id} className={`whitespace-pre-wrap break-all ${l.kind === "cmd" ? "mt-1 font-bold text-amber-300" : l.kind === "err" ? "text-red-400" : "text-emerald-100/90"}`}>

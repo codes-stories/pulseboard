@@ -27,6 +27,9 @@ import { RequestBuilder, type RequestTab } from "./request-builder";
 import { ResponseViewer } from "./response-viewer";
 import { HistorySidebar } from "./history-sidebar";
 import { TerminalPanel } from "./terminal-panel";
+import { Dropdown } from "./dropdown";
+import { applyEnvironmentToURL, DEFAULT_ENVIRONMENTS } from "./environment";
+import { METHODS } from "./helpers";
 import {
   deleteLocalCollection,
   deleteLocalItem,
@@ -178,9 +181,9 @@ export function ApiWorkspace() {
   const [selectedCollectionID, setSelectedCollectionID] = useState("");
   const [activeItem, setActiveItem] = useState<APICollectionItem | null>(null);
   const [collectionItems, setCollectionItems] = useState<Record<string, APICollectionItem[]>>({});
-  const [runner, setRunner] = useState<"server" | "local">("server");
   const [backendReachable, setBackendReachable] = useState(true);
   const [terminalOpen, setTerminalOpen] = useState(false);
+  const [envPreset, setEnvPreset] = useState("");
   const [shareOpen, setShareOpen] = useState(false);
   const [shareIncludeCreds, setShareIncludeCreds] = useState(false);
   const [shareIncludeResp, setShareIncludeResp] = useState(true);
@@ -821,10 +824,11 @@ export function ApiWorkspace() {
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-[color:var(--bg)]">
-      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[color:var(--border)] bg-[color:var(--card)] px-3 py-2">
-        <div className="flex min-w-0 items-center gap-2">
+      <div className="z-30 flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[color:var(--border)] bg-[color:var(--card-soft)] px-2.5 py-2 shadow-sm">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+          {/* Sidebar toggle */}
           <button
-            className="icon-btn"
+            className="icon-btn shrink-0"
             type="button"
             title={historyOpen ? "Hide sidebar" : "Show sidebar"}
             aria-pressed={historyOpen}
@@ -832,28 +836,101 @@ export function ApiWorkspace() {
           >
             <PanelLeft className="h-4 w-4" />
           </button>
-          <div className="hidden h-4 w-px bg-[color:var(--border)] sm:block" />
-          <select
-            className="select-field w-auto border-transparent bg-[color:var(--card-soft)] py-1! text-xs font-semibold"
+
+          {/* Collection dropdown */}
+          <Dropdown
             value={selectedCollectionID}
-            onChange={(event) => setSelectedCollectionID(event.target.value)}
-            title="Active collection context (used by Save)"
+            onChange={(v) => setSelectedCollectionID(v)}
+            options={[
+              { value: "", label: "Default", hint: "Auto-pick or create on save" },
+              ...collectionsQuery.data.map((c) => ({ value: c.id, label: c.name, hint: "Collection" })),
+            ]}
+            prefix="Collection:"
+            title="Select target collection"
+          />
+
+          {/* Environment dropdown */}
+          <Dropdown
+            value={envPreset}
+            onChange={(val) => {
+              setEnvPreset(val);
+              if (val === "custom") {
+                const custom = window.prompt("Environment base URL (IP or domain):", "http://192.168.1.100:8080");
+                if (custom && custom.trim()) setURL(applyEnvironmentToURL(request.url, custom.trim()));
+                setEnvPreset("");
+                return;
+              }
+              const env = DEFAULT_ENVIRONMENTS.find((e) => e.id === val);
+              if (env) setURL(applyEnvironmentToURL(request.url, env.baseUrl));
+            }}
+            options={[
+              ...DEFAULT_ENVIRONMENTS.map((e) => ({
+                value: e.id,
+                label: e.label,
+                hint: e.baseUrl,
+                dotClass: e.tone === "green" ? "bg-emerald-500" : e.tone === "amber" ? "bg-amber-500" : "bg-sky-500",
+              })),
+              { value: "custom", label: "Custom IP / URL…", hint: "Enter any host or IP", dotClass: "bg-slate-400" },
+            ]}
+            prefix="Env:"
+            title="Environment — auto-fills URL base"
+          />
+
+          {/* Method dropdown */}
+          <Dropdown
+            value={request.method}
+            onChange={(m) => update({ method: m })}
+            options={METHODS.map((m) => ({ value: m, label: m }))}
+            title="HTTP method"
+          />
+
+          {/* URL field flexes to fill all remaining horizontal space */}
+          <input
+            className="min-w-[180px] flex-1 rounded-lg border border-[color:var(--border)] bg-[color:var(--card)] px-3 py-1.5 font-mono text-xs text-[color:var(--text)] outline-none transition focus:border-amber-500 focus:ring-2 focus:ring-amber-500/20"
+            value={request.url}
+            onChange={(event) => setURL(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") void send();
+            }}
+            placeholder="https://api.example.com/v1/resource  or  http://localhost:8080/health"
+            spellCheck={false}
+            aria-label="Request endpoint URL"
+          />
+
+          {/* Save + Send */}
+          {saveControl}
+
+          {sending ? (
+            <button
+              type="button"
+              onClick={cancel}
+              className="inline-flex h-9 shrink-0 items-center gap-1 rounded-lg border border-red-500/40 bg-red-500/10 px-3 text-xs font-semibold text-red-500 hover:bg-red-500/20"
+            >
+              Cancel
+            </button>
+          ) : null}
+          <button
+            type="button"
+            onClick={() => void send()}
+            disabled={sending}
+            title="Send request (⌘/Ctrl + Enter)"
+            className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-gradient-to-r from-amber-400 to-orange-500 px-4 text-xs font-bold text-gray-950 shadow-sm transition hover:brightness-105 disabled:opacity-60"
           >
-            <option value="">Collection: Default</option>
-            {(collectionsQuery.data ?? []).map((c) => (
-              <option key={c.id} value={c.id}>{c.name}</option>
-            ))}
-          </select>
-          <span className={`hidden items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-0.5 text-[0.68rem] font-semibold md:inline-flex ${backendReachable ? "bg-emerald-500/10 text-emerald-700" : "bg-amber-500/10 text-amber-700"}`} title={backendReachable ? "PulseBoard proxy reachable" : "PulseBoard backend offline — local mode (browser-direct execution + localStorage)"}>
-            <span className={`h-1.5 w-1.5 rounded-full ${backendReachable ? "bg-emerald-500" : "bg-amber-500"}`} />
-            {backendReachable ? "Proxy online" : "Local mode (backend offline)"}
-          </span>
+            {sending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5 fill-current" />}
+            Send
+          </button>
         </div>
 
-        <div className="flex items-center gap-1.5">
-          <button className="btn btn-ghost text-xs" type="button" title="Generate similar payloads from the last request" onClick={() => void generate()} disabled={aiLoading}>
+        <div className="flex shrink-0 items-center gap-2">
+          <span
+            className={`hidden whitespace-nowrap items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold xl:inline-flex ${backendReachable ? "bg-emerald-500/10 text-emerald-700" : "bg-amber-500/10 text-amber-700"}`}
+          >
+            <span className={`h-1.5 w-1.5 rounded-full ${backendReachable ? "bg-emerald-500" : "bg-amber-500"}`} />
+            {backendReachable ? "Proxy online" : "Local mode"}
+          </span>
+          <button className="btn btn-ghost text-xs" type="button" title="Generate similar payloads" onClick={() => void generate()} disabled={aiLoading}>
             {aiLoading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
-            <span className="hidden sm:inline">AI examples</span>
+            <span className="hidden 2xl:inline">AI examples</span>
           </button>
         </div>
       </div>
@@ -926,19 +1003,10 @@ export function ApiWorkspace() {
             update={update}
             updateQuery={updateQuery}
             updatePathParams={updatePathParams}
-            setURL={setURL}
             tab={requestTab}
             onTabChange={setRequestTab}
-            sending={sending}
             sendError={sendError}
-            onSend={() => void send()}
-            onCancel={cancel}
             onDismissError={() => setSendError(null)}
-            runner={runner}
-            onRunnerChange={setRunner}
-            saveSlot={saveControl}
-            onShare={openShare}
-            onCopyCurl={() => copyText(buildCurl(request), "cURL command")}
             onImportRequest={(req) => {
               setRequest({ ...req });
               setActiveItem(null);
@@ -946,6 +1014,8 @@ export function ApiWorkspace() {
             }}
             terminalOpen={terminalOpen}
             onToggleTerminal={() => setTerminalOpen((v) => !v)}
+            onShare={openShare}
+            onCopyCurl={() => copyText(buildCurl(request), "cURL command")}
           />
         </div>
 
