@@ -100,6 +100,8 @@ export interface ProxyRequest {
   body?: unknown;
   timeout_ms?: number;
   allow_private?: boolean;
+  collect_timing?: boolean;
+  binary_body?: boolean;
 }
 
 export interface ProxyResponse {
@@ -108,6 +110,17 @@ export interface ProxyResponse {
   headers: Record<string, string>;
   body: string;
   duration_ms: number;
+  truncated?: boolean;
+  origin_ip?: string;
+  timing?: {
+    queue_ms: number;
+    dns_ms: number;
+    connect_ms: number;
+    tls_ms: number;
+    ttfb_ms: number;
+    download_ms: number;
+    total_ms: number;
+  };
 }
 
 export interface PayloadRequest {
@@ -151,6 +164,159 @@ export interface SaveAPITestRequest {
   response_status?: number;
   response_body?: string;
   response_time_ms?: number;
+}
+
+// ---- API Collections ----
+
+export interface APICollection {
+  id: string;
+  user_id: string;
+  name: string;
+  description: string;
+  org_id?: string;
+  visibility?: "private" | "org_public" | "public";
+  created_at: string;
+  updated_at: string;
+}
+
+export interface APICollectionItem {
+  id: string;
+  collection_id: string;
+  user_id: string;
+  name: string;
+  method: HTTPMethod;
+  url: string;
+  headers: Record<string, string>;
+  body: string;
+  save_payload: boolean;
+  save_responses: boolean;
+  created_at: string;
+  updated_at: string;
+  last_response?: { status: number; body: string; duration_ms: number; at: number };
+}
+
+export interface APICollectionRun {
+  id: string;
+  item_id: string;
+  collection_id: string;
+  user_id: string;
+  method: HTTPMethod;
+  url: string;
+  response_status?: number;
+  response_body: string;
+  response_time_ms?: number;
+  executed_at: string;
+}
+
+export interface SaveCollectionItemRequest {
+  name: string;
+  method: string;
+  url: string;
+  headers?: Record<string, string>;
+  body: string;
+  save_payload?: boolean;
+  save_responses?: boolean;
+}
+
+export interface CollectionMemberInfo {
+  user_id: string;
+  name: string;
+  email: string;
+  role: "owner" | "admin" | "editor" | "viewer";
+  created_at: string;
+}
+
+export interface AuditEvent {
+  id: string;
+  collection_id?: string;
+  item_id?: string;
+  actor_user_id?: string;
+  actor_label: string;
+  action: string;
+  method?: string;
+  target_url?: string;
+  target_domain?: string;
+  source_ip?: string;
+  status_code?: number;
+  duration_ms?: number;
+  created_at: string;
+}
+
+export interface APIShare {
+  token: string;
+  created_by: string;
+  include_credentials: boolean;
+  include_response: boolean;
+  expires_at?: string;
+  revoked_at?: string;
+  view_count: number;
+  snapshot: {
+    method: string;
+    url: string;
+    headers: Record<string, string>;
+    body?: unknown;
+    response?: { status: number; headers: Record<string, string>; body: string; duration_ms: number };
+  };
+  created_at: string;
+}
+
+export interface APISnapshot {
+  id: string;
+  digest: string;
+  collection_id?: string;
+  item_id?: string;
+  user_id?: string;
+  user_label: string;
+  method: HTTPMethod | string;
+  url: string;
+  query_params: Record<string, string>;
+  headers: Record<string, string>;
+  request_body: string;
+  response_status?: number;
+  response_time_ms?: number;
+  response_body_preview: string;
+  response_saved: boolean;
+  origin_ip?: string;
+  client_ip?: string;
+  environment?: string;
+  created_at: string;
+}
+
+export interface APIOrganization {
+  id: string;
+  name: string;
+  slug: string;
+  role?: string;
+  created_at: string;
+}
+
+export interface LiveOverride {
+  collection_id: string;
+  item_id: string;
+  body: string;
+  headers: Record<string, string>;
+  method: string;
+  url: string;
+  updated_by: string;
+  updated_by_name: string;
+  version: number;
+  updated_at: string;
+}
+
+export interface APIKafkaEvent {
+  id: string;
+  collection_id?: string;
+  org_id?: string;
+  topic: string;
+  event_type: string;
+  key: string;
+  payload: unknown;
+  source: string;
+  status: "pending" | "publishing" | "published" | "failed";
+  attempts: number;
+  last_error: string;
+  created_at: string;
+  published_at?: string;
 }
 
 // ---- Agent Logs ----

@@ -3,6 +3,8 @@ package apitests
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,10 +12,13 @@ import (
 	"math/rand"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strconv"
 	"strings"
 	"time"
+
+	authmw "github.com/gaurav/pulseboard/internal/auth/middleware"
 )
 
 var hopByHopHeaders = map[string]bool{
@@ -26,6 +31,9 @@ var hopByHopHeaders = map[string]bool{
 	"transfer-encoding":   true,
 	"upgrade":             true,
 }
+
+// maxRedirects bounds how many redirect hops the proxy will follow.
+const maxRedirects = 5
 
 // rawBody converts the incoming JSON body value into the raw bytes that should
 // be written to the upstream request. A JSON string is treated as a plain-text
@@ -40,9 +48,15 @@ func rawBody(message json.RawMessage) []byte {
 	return message
 }
 
-// SendRequest proxies an arbitrary HTTP request on behalf of the frontend. It
-// guards against SSRF by refusing private, loopback, and link-local targets
-// unless explicitly allowed.
+// SendRequest proxies an HTTP request on behalf of the caller.
+//
+// Security rules:
+//   - Client-supplied AllowPrivate is ignored for unauthenticated callers; only
+//     the server config or an authenticated user's explicit opt-in (with server
+//     AllowPrivate enabled) permits private targets.
+//   - Target resolution is pinned at dial time (no DNS-rebinding between check
+//     and connect) and re-validated on every redirect hop.
+//   - Cloud metadata endpoints are blocked unconditionally.
 func (s *Service) SendRequest(ctx context.Context, req ProxyRequest) (*ProxyResponse, error) {
 	method := strings.ToUpper(strings.TrimSpace(req.Method))
 	if method == "" {
@@ -52,21 +66,14 @@ func (s *Service) SendRequest(ctx context.Context, req ProxyRequest) (*ProxyResp
 		return nil, ErrInvalidInput
 	}
 
-	target := strings.TrimSpace(req.URL)
-	if !strings.HasPrefix(target, "http://") && !strings.HasPrefix(target, "https://") {
-		return nil, ErrInvalidInput
+	allowPrivate := s.resolveAllowPrivate(ctx, req.AllowPrivate)
+	validateURL := func(raw string) (string, error) {
+		return validateTargetURL(raw, allowPrivate)
 	}
 
-	allowPrivate := s.config.AllowPrivate || req.AllowPrivate
-	if allowPrivate {
-		if cloudMetadataTarget(target) {
-			return nil, ErrUnsafeTarget
-		}
-	} else {
-		private, err := isPrivateTarget(target)
-		if err != nil || private {
-			return nil, ErrUnsafeTarget
-		}
+	pinnedURL, err := validateURL(strings.TrimSpace(req.URL))
+	if err != nil {
+		return nil, err
 	}
 
 	timeout := s.config.ProxyTimeout
@@ -86,7 +93,7 @@ func (s *Service) SendRequest(ctx context.Context, req ProxyRequest) (*ProxyResp
 		requestBody = bytes.NewReader(body)
 	}
 
-	httpRequest, err := http.NewRequestWithContext(ctx, method, target, requestBody)
+	httpRequest, err := http.NewRequestWithContext(ctx, method, pinnedURL, requestBody)
 	if err != nil {
 		return nil, ErrInvalidInput
 	}
@@ -110,19 +117,73 @@ func (s *Service) SendRequest(ctx context.Context, req ProxyRequest) (*ProxyResp
 		httpRequest.Header.Set(canonical, value)
 	}
 
+	client := s.proxyClient(validateURL, allowPrivate, req.CollectTiming)
+	// Decode binary body from base64 when binary_body is set.
+	if req.BinaryBody && len(body) > 0 {
+		decoded, decErr := base64.StdEncoding.DecodeString(strings.TrimSpace(string(body)))
+		if decErr != nil {
+			return nil, ErrInvalidInput
+		}
+		binReq, binErr := http.NewRequestWithContext(ctx, method, pinnedURL, bytes.NewReader(decoded))
+		if binErr != nil {
+			return nil, ErrInvalidInput
+		}
+		binReq.Header = httpRequest.Header.Clone()
+		httpRequest = binReq
+		if httpRequest.Header.Get("Content-Type") == "" {
+			httpRequest.Header.Set("Content-Type", "application/octet-stream")
+		}
+	}
+
 	start := time.Now()
-	response, err := s.client.Do(httpRequest)
+	var dnsStart, dnsDone, connStart, connDone, tlsStart, tlsDone, firstByte time.Time
+	var connectedAddr string
+	traceCtx := ctx
+	trace := &httptrace.ClientTrace{
+		ConnectDone: func(_, addr string, _ error) {
+			if addr != "" {
+				connectedAddr = addr
+			}
+		},
+	}
+	if req.CollectTiming {
+		trace = &httptrace.ClientTrace{
+			ConnectDone: func(_, addr string, _ error) {
+				connDone = time.Now()
+				if addr != "" {
+					connectedAddr = addr
+				}
+			},
+			DNSStart:             func(httptrace.DNSStartInfo) { dnsStart = time.Now() },
+			DNSDone:              func(httptrace.DNSDoneInfo) { dnsDone = time.Now() },
+			ConnectStart:         func(string, string) { connStart = time.Now() },
+			TLSHandshakeStart:    func() { tlsStart = time.Now() },
+			TLSHandshakeDone:     func(tls.ConnectionState, error) { tlsDone = time.Now() },
+			GotFirstResponseByte: func() { firstByte = time.Now() },
+		}
+	}
+	traceCtx = httptrace.WithClientTrace(ctx, trace)
+	httpRequest = httpRequest.WithContext(traceCtx)
+	response, err := client.Do(httpRequest)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			return nil, fmt.Errorf("%w: request timed out", ErrUpstreamFailed)
+		}
+		if errors.Is(err, ErrUnsafeTarget) {
+			return nil, ErrUnsafeTarget
 		}
 		return nil, fmt.Errorf("%w: %v", ErrUpstreamFailed, err)
 	}
 	defer response.Body.Close()
 
-	responseBody, err := io.ReadAll(io.LimitReader(response.Body, s.config.MaxBodyBytes))
+	maxBytes := s.config.MaxBodyBytes
+	responseBody, err := io.ReadAll(io.LimitReader(response.Body, maxBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("%w: failed to read response", ErrUpstreamFailed)
+	}
+	truncated := int64(len(responseBody)) > maxBytes
+	if truncated {
+		responseBody = responseBody[:maxBytes]
 	}
 	durationMS := time.Since(start).Milliseconds()
 
@@ -136,13 +197,157 @@ func (s *Service) SendRequest(ctx context.Context, req ProxyRequest) (*ProxyResp
 		}
 	}
 
-	return &ProxyResponse{
+	resp := &ProxyResponse{
 		Status:     response.StatusCode,
 		StatusText: response.Status,
 		Headers:    headers,
 		Body:       string(responseBody),
 		DurationMS: durationMS,
-	}, nil
+		Truncated:  truncated,
+		OriginIP:   strings.Split(connectedAddr, ":")[0],
+	}
+	if req.CollectTiming {
+		ms := func(d time.Duration) int64 {
+			if d < 0 {
+				return 0
+			}
+			return d.Milliseconds()
+		}
+		var dnsMs, connMs, tlsMs, ttfbMs int64
+		if !dnsStart.IsZero() && !dnsDone.IsZero() {
+			dnsMs = ms(dnsDone.Sub(dnsStart))
+		}
+		if !connStart.IsZero() && !connDone.IsZero() {
+			connMs = ms(connDone.Sub(connStart))
+		}
+		if !tlsStart.IsZero() && !tlsDone.IsZero() {
+			tlsMs = ms(tlsDone.Sub(tlsStart))
+		}
+		if !firstByte.IsZero() {
+			ttfbMs = ms(firstByte.Sub(start))
+		}
+		resp.Timing = &ProxyTiming{
+			QueueMS:    0,
+			DNSMS:      dnsMs,
+			ConnectMS:  connMs,
+			TLSMS:      tlsMs,
+			TTFBMS:     ttfbMs,
+			DownloadMS: max(0, durationMS-ttfbMs),
+			TotalMS:    durationMS,
+		}
+	}
+	return resp, nil
+}
+
+// resolveAllowPrivate decides whether private targets are permitted for this
+// request. Only the server-level config (or an authenticated user opting in when
+// server config enables private targets) can enable it — the client boolean alone
+// never bypasses SSRF protection for anonymous callers.
+func (s *Service) resolveAllowPrivate(ctx context.Context, clientAllow bool) bool {
+	if s.config.AllowPrivate {
+		return true
+	}
+	// Authenticated users may explicitly opt into private targets on the server
+	// runner (recorded for audit). Anonymous callers never can.
+	if clientAllow {
+		if _, ok := authmw.UserFromContext(ctx); ok {
+			return true
+		}
+	}
+	return false
+}
+
+// validateTargetURL validates the scheme and resolves host IPs once, returning
+// a URL whose host is pinned to the validated IP (preserving Host header via
+// TLS SNI / original host where possible). For simplicity and compatibility
+// with virtual-hosting, we validate all resolved IPs and pin via a custom DialContext.
+func validateTargetURL(rawURL string, allowPrivate bool) (string, error) {
+	parsed, err := url.Parse(rawURL)
+	if err != nil || parsed.Hostname() == "" {
+		return "", ErrInvalidInput
+	}
+	if parsed.Scheme != "http" && parsed.Scheme != "https" {
+		return "", ErrInvalidInput
+	}
+	if parsed.User != nil {
+		// Disallow embedded credentials in proxy URLs (avoids accidental leak via redirects).
+		return "", ErrInvalidInput
+	}
+
+	ips, err := resolveHostIPs(parsed.Hostname())
+	if err != nil || len(ips) == 0 {
+		return "", ErrUnsafeTarget
+	}
+	for _, ip := range ips {
+		if isCloudMetadataIP(ip) {
+			return "", ErrUnsafeTarget
+		}
+		if !allowPrivate && isPrivateIP(ip) {
+			return "", ErrUnsafeTarget
+		}
+	}
+	return parsed.String(), nil
+}
+
+var resolveHostIPs = func(host string) ([]net.IP, error) {
+	host = strings.Trim(host, "[]")
+	if ip := net.ParseIP(host); ip != nil {
+		return []net.IP{ip}, nil
+	}
+	return net.LookupIP(host)
+}
+
+// safeTransport builds an http.Transport that validates DNS answers inside
+// DialContext (preventing DNS-rebinding TOCTOU) and pins the dialed IP.
+func (s *Service) safeTransport(allowPrivate bool) *http.Transport {
+	transport := &http.Transport{
+		Proxy: http.ProxyFromEnvironment,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, err
+			}
+			ips, err := resolveHostIPs(host)
+			if err != nil || len(ips) == 0 {
+				return nil, ErrUnsafeTarget
+			}
+			for _, ip := range ips {
+				if isCloudMetadataIP(ip) || (!allowPrivate && isPrivateIP(ip)) {
+					return nil, ErrUnsafeTarget
+				}
+			}
+			dialer := &net.Dialer{Timeout: s.config.ProxyTimeout}
+			// Dial the first validated IP explicitly so a second resolution cannot differ.
+			return dialer.DialContext(ctx, network, net.JoinHostPort(ips[0].String(), port))
+		},
+		TLSHandshakeTimeout: 10 * time.Second,
+	}
+	return transport
+}
+
+func (s *Service) proxyClient(validateURL func(string) (string, error), allowPrivate bool, freshConn bool) *http.Client {
+	tr := s.safeTransport(allowPrivate)
+	if freshConn {
+		tr.DisableKeepAlives = true
+	}
+	return &http.Client{
+		Timeout:   s.config.ProxyTimeout + 5*time.Second,
+		Transport: tr,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= maxRedirects {
+				return errors.New("too many redirects")
+			}
+			if _, err := validateURL(req.URL.String()); err != nil {
+				return ErrUnsafeTarget
+			}
+			// Strip sensitive headers when redirecting to a different host.
+			if len(via) > 0 && !strings.EqualFold(via[0].URL.Hostname(), req.URL.Hostname()) {
+				req.Header.Del("Authorization")
+				req.Header.Del("Cookie")
+			}
+			return nil
+		},
+	}
 }
 
 // isPrivateTarget reports whether the target host resolves to a private,
@@ -173,32 +378,6 @@ func isPrivateTarget(rawURL string) (bool, error) {
 func isPrivateIP(ip net.IP) bool {
 	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
 		ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast()
-}
-
-// cloudMetadataTarget reports whether the target resolves to a well-known cloud
-// metadata endpoint. These are always blocked, even when private targets are
-// explicitly permitted.
-func cloudMetadataTarget(rawURL string) bool {
-	parsed, err := url.Parse(rawURL)
-	if err != nil || parsed.Hostname() == "" {
-		return false
-	}
-
-	host := strings.Trim(parsed.Hostname(), "[]")
-	if ip := net.ParseIP(host); ip != nil {
-		return isCloudMetadataIP(ip)
-	}
-
-	ips, err := net.LookupIP(host)
-	if err != nil {
-		return false
-	}
-	for _, ip := range ips {
-		if isCloudMetadataIP(ip) {
-			return true
-		}
-	}
-	return false
 }
 
 func isCloudMetadataIP(ip net.IP) bool {

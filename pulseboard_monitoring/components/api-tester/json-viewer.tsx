@@ -92,7 +92,7 @@ function JSONNode({ value, depth, search, openDefault }: Readonly<JSONNodeProps>
                   </>
                 ) : null}
                 {isObject(child) || Array.isArray(child) ? (
-                  <JSONNode value={child} depth={0} search={search} openDefault={openDefault} />
+                  <JSONNode value={child} depth={depth + 1} search={search} openDefault={openDefault && depth < 1} />
                 ) : (
                   <PrimitiveValue value={child as JSONPrimitive} search={search} />
                 )}
@@ -167,7 +167,7 @@ export function JSONViewer({ value, search = "", expansion = null }: Readonly<JS
   const matchCount = useMemo(() => countMatches(value, search), [value, search]);
 
   return (
-    <div className="code-area thin-scroll overflow-auto px-3 py-3">
+    <div className="code-area px-3 py-3">
       {isObject(value) || Array.isArray(value) ? (
         <JSONNode
           key={expansion ? expansion.key : "default"}

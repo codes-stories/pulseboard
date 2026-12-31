@@ -6,12 +6,14 @@ import "encoding/json"
 // user wants sent; a JSON string is interpreted as a raw text body, while any
 // object/array/number is forwarded verbatim.
 type ProxyRequest struct {
-	Method       string            `json:"method"`
-	URL          string            `json:"url"`
-	Headers      map[string]string `json:"headers,omitempty"`
-	Body         json.RawMessage   `json:"body,omitempty"`
-	TimeoutMS    int               `json:"timeout_ms,omitempty"`
-	AllowPrivate bool              `json:"allow_private,omitempty"`
+	Method        string            `json:"method"`
+	URL           string            `json:"url"`
+	Headers       map[string]string `json:"headers,omitempty"`
+	Body          json.RawMessage   `json:"body,omitempty"`
+	TimeoutMS     int               `json:"timeout_ms,omitempty"`
+	AllowPrivate  bool              `json:"allow_private,omitempty"`
+	CollectTiming bool              `json:"collect_timing,omitempty"`
+	BinaryBody    bool              `json:"binary_body,omitempty"`
 }
 
 type ProxyResponse struct {
@@ -20,6 +22,20 @@ type ProxyResponse struct {
 	Headers    map[string]string `json:"headers"`
 	Body       string            `json:"body"`
 	DurationMS int64             `json:"duration_ms"`
+	Truncated  bool              `json:"truncated,omitempty"`
+	Timing     *ProxyTiming      `json:"timing,omitempty"`
+	OriginIP   string            `json:"origin_ip,omitempty"`
+}
+
+// ProxyTiming breaks down end-to-end latency (Chrome DevTools Timing style).
+type ProxyTiming struct {
+	QueueMS    int64 `json:"queue_ms"`
+	DNSMS      int64 `json:"dns_ms"`
+	ConnectMS  int64 `json:"connect_ms"`
+	TLSMS      int64 `json:"tls_ms"`
+	TTFBMS     int64 `json:"ttfb_ms"`
+	DownloadMS int64 `json:"download_ms"`
+	TotalMS    int64 `json:"total_ms"`
 }
 
 type PayloadRequest struct {

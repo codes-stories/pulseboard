@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
-import { Braces, Check, ChevronsDownUp, ChevronsUpDown, Copy, Eraser, Eye, Radio, Search, Wand2 } from "lucide-react";
+import { Activity, Braces, Check, ChevronsDownUp, ChevronsUpDown, Copy, Download, Eraser, Eye, Gauge, Radio, Search, Timer, Wand2, Zap } from "lucide-react";
 import type { HTTPMethod, ProxyResponse } from "@/lib/types";
 import { SEND_SHORTCUT, byteLength, formatBytes, formatClock, isJSON, methodTone, prettyJSON, shortURL, statusTone } from "./helpers";
 import { type ExpansionSignal, JSONViewer } from "./json-viewer";
@@ -23,6 +23,8 @@ interface ResponseViewerProps {
   receivedAt: number | null;
   tab: ResponseTab;
   onTabChange: (tab: ResponseTab) => void;
+  collectTiming: boolean;
+  onOpenPerformance: () => void;
 }
 
 function useCopy(): [string, (text: string, label: string) => void] {
@@ -54,7 +56,7 @@ function CopyButton({ copied, onCopy }: Readonly<{ copied: boolean; onCopy: () =
   );
 }
 
-export function ResponseViewer({ response, sending, requestMethod, requestURL, receivedAt, tab, onTabChange }: Readonly<ResponseViewerProps>) {
+export function ResponseViewer({ response, sending, requestMethod, requestURL, receivedAt, tab, onTabChange, collectTiming, onOpenPerformance }: Readonly<ResponseViewerProps>) {
   const [search, setSearch] = useState("");
   const [expansion, setExpansion] = useState<ExpansionSignal | null>(null);
   const [copiedKey, copy] = useCopy();
@@ -94,15 +96,20 @@ export function ResponseViewer({ response, sending, requestMethod, requestURL, r
         <div className="workspace-panel-header">
           <p className="font-mono text-[0.72rem] font-bold uppercase tracking-wider text-[color:var(--faint)]">Response</p>
         </div>
-        <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
-          <div className="flex h-12 w-12 items-center justify-center rounded-full border border-[color:var(--border)] bg-[color:var(--card-soft)]">
-            <Radio className="h-5 w-5 text-[color:var(--faint)]" />
+        <div className="studio-empty relative flex flex-1 flex-col items-center justify-center gap-4 overflow-hidden p-6 text-center">
+          <div className="studio-orbit flex h-16 w-16 items-center justify-center rounded-2xl border border-[color:var(--primary)]/30 bg-[rgba(240,136,4,0.08)]">
+            <Radio className="h-7 w-7 text-[color:var(--primary)]" />
           </div>
           <div>
-            <p className="text-sm font-bold">No response yet</p>
-            <p className="mt-1 max-w-60 text-[0.8rem] text-[color:var(--muted)]">
-              Configure your request on the left and press <span className="kbd">{SEND_SHORTCUT}</span> to see the response here.
+            <p className="text-base font-bold">Ready to fire</p>
+            <p className="mt-1.5 max-w-xs text-[0.8rem] leading-relaxed text-[color:var(--muted)]">
+              Press <span className="kbd">{SEND_SHORTCUT}</span> to send from the terminal-grade runtime — zero CORS restrictions.
             </p>
+          </div>
+          <div className="grid w-full max-w-xs gap-1.5 text-left text-[0.72rem] text-[color:var(--muted)]">
+            <div className="studio-hint-chip"><Zap className="h-3.5 w-3.5 text-[color:var(--primary)]" /> Streaming &amp; timing metrics</div>
+            <div className="studio-hint-chip"><Gauge className="h-3.5 w-3.5 text-emerald-600" /> Local, private or public auto-detection</div>
+            <div className="studio-hint-chip"><ShieldHint /> Share results with secrets redacted</div>
           </div>
         </div>
       </div>
@@ -121,7 +128,7 @@ export function ResponseViewer({ response, sending, requestMethod, requestURL, r
         <div className="flex min-w-0 items-center gap-3">
           <div className="flex items-baseline gap-1.5">
             <span className={`font-mono text-2xl font-bold leading-none ${tone}`}>{response.status}</span>
-            <span className="font-mono text-[0.8rem] text-[color:var(--muted)]">{response.status_text}</span>
+            <span className="font-mono text-[0.8rem] text-[color:var(--muted)]">{response.status_text.replace(/^\d{3}\s*/, "")}</span>
           </div>
           <span className="hidden h-4 w-px bg-[color:var(--border)] sm:block" />
           <div className="hidden min-w-0 items-center gap-2 sm:flex">
@@ -130,10 +137,38 @@ export function ResponseViewer({ response, sending, requestMethod, requestURL, r
           </div>
         </div>
 
-        <div className="flex shrink-0 items-center gap-3 font-mono text-[0.7rem] text-[color:var(--faint)]">
-          <span>{Number(response.duration_ms).toFixed(0)} ms</span>
-          <span>{formatBytes(size)}</span>
-          <span>{receivedAt ? formatClock(receivedAt) : "—"}</span>
+        <div className="flex shrink-0 flex-wrap items-center gap-1.5 font-mono text-[0.7rem]">
+          <span className={`studio-metric ${Number(response.duration_ms) < 300 ? "text-emerald-600" : Number(response.duration_ms) < 1000 ? "text-amber-600" : "text-red-500"}`} title="Total round-trip duration">
+            <Timer className="h-3 w-3" /> {Number(response.duration_ms).toFixed(0)} ms
+          </span>
+          <span className="studio-metric" title="Response payload size">
+            <Activity className="h-3 w-3" /> {formatBytes(size)}
+          </span>
+          <span className="hidden text-[color:var(--faint)] xl:inline">{receivedAt ? formatClock(receivedAt) : "—"}</span>
+          <button
+            type="button"
+            onClick={onOpenPerformance}
+            className="inline-flex items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 font-semibold text-amber-600 hover:bg-amber-500/20"
+            title="Open performance & latency breakdown"
+          >
+            <Gauge className="h-3 w-3" /> Perf{collectTiming && response.timing ? ` · ${response.timing.ttfb_ms}ms TTFB` : ""}
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            title="Download response body"
+            onClick={() => {
+              const blob = new Blob([response.body], { type: "application/octet-stream" });
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement("a");
+              a.href = url;
+              a.download = `response-${response.status}.${json ? "json" : "txt"}`;
+              a.click();
+              URL.revokeObjectURL(url);
+            }}
+          >
+            <Download className="h-3.5 w-3.5" />
+          </button>
         </div>
       </div>
 
@@ -147,12 +182,16 @@ export function ResponseViewer({ response, sending, requestMethod, requestURL, r
         <Tab label="Raw" active={tab === "raw"} onClick={() => onTabChange("raw")} />
         <Sep />
         <Tab label="Preview" active={tab === "preview"} onClick={() => onTabChange("preview")} />
+        <span className="tab-sep" aria-hidden="true" />
+        <button type="button" className="workspace-tab text-amber-600 font-bold" onClick={onOpenPerformance} title="Open performance & timing breakdown popup">
+          <Gauge className="h-3.5 w-3.5" /> Performance
+        </button>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto thin-scroll">
+      <div className="min-h-0 flex-1 overflow-y-auto thin-scroll overscroll-contain">
         {tab === "body" ? (
           json ? (
-            <div className="flex h-full flex-col">
+            <div className="flex min-h-full flex-col">
               <div className="flex items-center gap-1.5 border-b border-[color:var(--border)] bg-[color:var(--card-soft)] p-1.5">
                 <div className="relative flex-1">
                   <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[color:var(--faint)]" />
@@ -172,12 +211,12 @@ export function ResponseViewer({ response, sending, requestMethod, requestURL, r
                 </button>
                 <CopyButton copied={copiedKey === "body"} onCopy={() => copy(response.body, "body")} />
               </div>
-              <div className="min-h-0 flex-1 overflow-hidden">
+              <div>
                 <JSONViewer value={JSON.parse(response.body)} search={search} expansion={expansion} />
               </div>
             </div>
           ) : (
-            <div className="flex h-full flex-col">
+            <div className="flex min-h-full flex-col">
               <div className="flex items-center justify-between gap-2 border-b border-[color:var(--border)] bg-[color:var(--card-soft)] p-1.5">
                 <p className="px-1 font-mono text-[0.68rem] font-bold uppercase tracking-wider text-[color:var(--faint)]">Text body</p>
                 <CopyButton copied={copiedKey === "body"} onCopy={() => copy(response.body, "body")} />
@@ -190,7 +229,7 @@ export function ResponseViewer({ response, sending, requestMethod, requestURL, r
         ) : null}
 
         {tab === "raw" ? (
-          <div className="flex h-full flex-col">
+          <div className="flex min-h-full flex-col">
             <div className="flex items-center justify-between gap-2 border-b border-[color:var(--border)] bg-[color:var(--card-soft)] p-1.5">
               <p className="px-1 font-mono text-[0.68rem] font-bold uppercase tracking-wider text-[color:var(--faint)]">Raw response</p>
               <div className="flex items-center gap-1">
@@ -253,7 +292,7 @@ export function ResponseViewer({ response, sending, requestMethod, requestURL, r
               title="Response preview"
             />
           ) : (
-            <div className="flex h-full flex-col">
+            <div className="flex min-h-full flex-col">
               <div className="flex items-center gap-2 border-b border-[color:var(--border)] bg-[color:var(--card-soft)] p-1.5">
                 <Eye className="h-3.5 w-3.5 text-[color:var(--faint)]" />
                 <p className="px-1 font-mono text-[0.68rem] font-bold uppercase tracking-wider text-[color:var(--faint)]">
@@ -282,4 +321,8 @@ function Tab({ label, count, active, onClick }: Readonly<{ label: string; count?
 
 function Sep() {
   return <span className="tab-sep" aria-hidden="true" />;
+}
+
+function ShieldHint() {
+  return <span className="inline-flex h-3.5 w-3.5 items-center justify-center rounded-full bg-emerald-500/20 text-[0.55rem] font-bold text-emerald-600">✓</span>;
 }

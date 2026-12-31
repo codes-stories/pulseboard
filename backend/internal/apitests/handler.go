@@ -223,6 +223,23 @@ func (h *Handler) DeleteTest(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// RunTerminal executes an allowlisted curl command for the web terminal.
+func (h *Handler) RunTerminal(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Args []string `json:"args"`
+	}
+	if err := decodeJSON(r, &req); err != nil || len(req.Args) == 0 {
+		writeError(w, http.StatusBadRequest, "args array is required")
+		return
+	}
+	out, err := h.service.RunCurl(r.Context(), req.Args)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "output": out, "error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "output": out})
+}
+
 func decodeJSON(r *http.Request, dst any) error {
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
@@ -243,7 +260,11 @@ func writeServiceError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, ErrInvalidInput):
 		writeError(w, http.StatusBadRequest, err.Error())
-	case errors.Is(err, ErrTestNotFound):
+	case errors.Is(err, ErrForbidden):
+		writeError(w, http.StatusForbidden, err.Error())
+	case errors.Is(err, ErrShareUnavailable), errors.Is(err, ErrMemberUserMissing):
+		writeError(w, http.StatusNotFound, err.Error())
+	case errors.Is(err, ErrTestNotFound), errors.Is(err, ErrCollectionNotFound), errors.Is(err, ErrCollectionItemNotFound):
 		writeError(w, http.StatusNotFound, err.Error())
 	default:
 		writeError(w, http.StatusInternalServerError, "internal server error")
