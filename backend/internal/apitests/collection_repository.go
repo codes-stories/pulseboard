@@ -10,14 +10,14 @@ import (
 var ErrCollectionNotFound = errors.New("collection not found")
 var ErrCollectionItemNotFound = errors.New("collection item not found")
 
-const collectionColumns = `id, user_id, name, description, created_at, updated_at`
+const collectionColumns = `id, user_id, name, description, org_id, visibility, created_at, updated_at`
 
 func (r *Repository) CreateCollection(ctx context.Context, c *APICollection) error {
 	if err := r.available(); err != nil {
 		return err
 	}
-	_, err := r.db.Exec(ctx, `INSERT INTO api_collections (`+collectionColumns+`) VALUES ($1,$2,$3,$4,$5,$6)`,
-		c.ID, c.UserID, c.Name, c.Description, c.CreatedAt, c.UpdatedAt)
+	_, err := r.db.Exec(ctx, `INSERT INTO api_collections (`+collectionColumns+`) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+		c.ID, c.UserID, c.Name, c.Description, c.OrgID, c.Visibility, c.CreatedAt, c.UpdatedAt)
 	return err
 }
 
@@ -33,7 +33,7 @@ func (r *Repository) ListCollections(ctx context.Context, userID string) ([]APIC
 	out := make([]APICollection, 0)
 	for rows.Next() {
 		var c APICollection
-		if err := rows.Scan(&c.ID, &c.UserID, &c.Name, &c.Description, &c.CreatedAt, &c.UpdatedAt); err != nil {
+		if err := rows.Scan(&c.ID, &c.UserID, &c.Name, &c.Description, &c.OrgID, &c.Visibility, &c.CreatedAt, &c.UpdatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, c)
@@ -47,7 +47,7 @@ func (r *Repository) GetCollection(ctx context.Context, id, userID string) (*API
 	}
 	row := r.db.QueryRow(ctx, `SELECT `+collectionColumns+` FROM api_collections WHERE id = $1 AND user_id = $2`, id, userID)
 	var c APICollection
-	if err := row.Scan(&c.ID, &c.UserID, &c.Name, &c.Description, &c.CreatedAt, &c.UpdatedAt); err != nil {
+	if err := row.Scan(&c.ID, &c.UserID, &c.Name, &c.Description, &c.OrgID, &c.Visibility, &c.CreatedAt, &c.UpdatedAt); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrCollectionNotFound
 		}
@@ -137,9 +137,9 @@ func (r *Repository) UpdateItem(ctx context.Context, item *APICollectionItem) er
 		return err
 	}
 	res, err := r.db.Exec(ctx, `UPDATE api_collection_items
-		SET name=$3, method=$4, url=$5, headers=$6, body=$7, save_payload=$8, save_responses=$9, updated_at=now()
+		SET name=$2, method=$3, url=$4, headers=$5, body=$6, save_payload=$7, save_responses=$8, updated_at=now()
 		WHERE id=$1`,
-		item.ID, item.UserID, item.Name, item.Method, item.URL, item.Headers, item.Body, item.SavePayload, item.SaveResponses)
+		item.ID, item.Name, item.Method, item.URL, item.Headers, item.Body, item.SavePayload, item.SaveResponses)
 	if err != nil {
 		return err
 	}

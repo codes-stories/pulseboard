@@ -27,22 +27,26 @@ func (s *Service) SaveCollection(ctx context.Context, userID string, req SaveCol
 	now := time.Now().UTC()
 	c := &APICollection{
 		ID: newID(), UserID: userID, Name: name,
-		Description: strings.TrimSpace(req.Description), CreatedAt: now, UpdatedAt: now,
+		Description: strings.TrimSpace(req.Description), Visibility: "private", CreatedAt: now, UpdatedAt: now,
 	}
 	if err := s.repository.CreateCollection(ctx, c); err != nil {
 		return nil, err
 	}
 	s.ensureCollectionOwner(ctx, c.ID, userID)
 	s.LogAudit(ctx, c.ID, "", userID, "collection.create", "POST", "/api-collections", "", nil, nil, map[string]string{"name": c.Name})
+	s.EnqueueEvent(ctx, c.ID, "", defaultKafkaTopic, "collection.saved", c.ID, map[string]any{"event": "collection.saved", "collection_id": c.ID, "name": c.Name}, "collection")
 	return c, nil
 }
 
 func (s *Service) ListCollections(ctx context.Context, userID string) ([]APICollection, error) {
 	rows, err := s.repository.db.Query(ctx, `
-		SELECT DISTINCT c.id, c.user_id, c.name, c.description, c.created_at, c.updated_at
+		SELECT DISTINCT c.id, c.user_id, c.name, c.description, c.org_id, c.visibility, c.created_at, c.updated_at
 		FROM api_collections c
 		LEFT JOIN api_collection_members m ON m.collection_id = c.id
+		LEFT JOIN api_organization_members om ON om.org_id = c.org_id
 		WHERE c.user_id = $1 OR m.user_id = $1
+		   OR (c.visibility = 'org_public' AND om.user_id = $1)
+		   OR (c.visibility = 'public' AND c.user_id = $1)
 		ORDER BY c.updated_at DESC`, userID)
 	if err != nil {
 		return nil, err
@@ -51,7 +55,7 @@ func (s *Service) ListCollections(ctx context.Context, userID string) ([]APIColl
 	out := make([]APICollection, 0)
 	for rows.Next() {
 		var c APICollection
-		if err := rows.Scan(&c.ID, &c.UserID, &c.Name, &c.Description, &c.CreatedAt, &c.UpdatedAt); err != nil {
+		if err := rows.Scan(&c.ID, &c.UserID, &c.Name, &c.Description, &c.OrgID, &c.Visibility, &c.CreatedAt, &c.UpdatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, c)
@@ -127,6 +131,7 @@ func (s *Service) SaveItem(ctx context.Context, userID, collectionID string, req
 		return nil, err
 	}
 	s.LogAudit(ctx, collectionID, item.ID, userID, "item.create", method, target, "", nil, nil, nil)
+	s.EnqueueEvent(ctx, collectionID, "", defaultKafkaTopic, "item.saved", item.ID, map[string]any{"event": "item.saved", "collection_id": collectionID, "item_id": item.ID, "method": method, "url": target}, "collection")
 	return item, nil
 }
 
@@ -190,6 +195,7 @@ func (s *Service) UpdateItem(ctx context.Context, userID, itemID string, req Sav
 		return nil, err
 	}
 	s.LogAudit(ctx, existing.CollectionID, existing.ID, userID, "item.update", existing.Method, existing.URL, "", nil, nil, nil)
+	s.EnqueueEvent(ctx, existing.CollectionID, "", defaultKafkaTopic, "item.saved", existing.ID, map[string]any{"event": "item.updated", "collection_id": existing.CollectionID, "item_id": existing.ID, "method": existing.Method, "url": existing.URL, "body": existing.Body}, "collection")
 	return existing, nil
 }
 

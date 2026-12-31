@@ -173,6 +173,8 @@ export interface APICollection {
   user_id: string;
   name: string;
   description: string;
+  org_id?: string;
+  visibility?: "private" | "org_public" | "public";
   created_at: string;
   updated_at: string;
 }
@@ -278,6 +280,43 @@ export interface APISnapshot {
   client_ip?: string;
   environment?: string;
   created_at: string;
+}
+
+export interface APIOrganization {
+  id: string;
+  name: string;
+  slug: string;
+  role?: string;
+  created_at: string;
+}
+
+export interface LiveOverride {
+  collection_id: string;
+  item_id: string;
+  body: string;
+  headers: Record<string, string>;
+  method: string;
+  url: string;
+  updated_by: string;
+  updated_by_name: string;
+  version: number;
+  updated_at: string;
+}
+
+export interface APIKafkaEvent {
+  id: string;
+  collection_id?: string;
+  org_id?: string;
+  topic: string;
+  event_type: string;
+  key: string;
+  payload: unknown;
+  source: string;
+  status: "pending" | "publishing" | "published" | "failed";
+  attempts: number;
+  last_error: string;
+  created_at: string;
+  published_at?: string;
 }
 
 // ---- Agent Logs ----

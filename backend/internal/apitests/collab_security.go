@@ -29,6 +29,19 @@ func (s *Service) memberRole(ctx context.Context, collectionID, userID string) (
 		`SELECT role FROM api_collection_members WHERE collection_id=$1 AND user_id=$2`,
 		collectionID, userID).Scan(&role)
 	if errors.Is(err, pgx.ErrNoRows) {
+		// Visibility rules: public -> anyone can view; org_public -> org members can view.
+		var vis string
+		_ = s.repository.db.QueryRow(ctx, `SELECT visibility FROM api_collections WHERE id=$1`, collectionID).Scan(&vis)
+		if vis == "public" {
+			return "viewer", nil
+		}
+		if vis == "org_public" && userID != "" {
+			var member bool
+			_ = s.repository.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM api_collections c JOIN api_organization_members om ON om.org_id=c.org_id WHERE c.id=$1 AND om.user_id=$2)`, collectionID, userID).Scan(&member)
+			if member {
+				return "viewer", nil
+			}
+		}
 		// Owner fallback for collections created before RBAC migration.
 		var owner string
 		_ = s.repository.db.QueryRow(ctx, `SELECT user_id FROM api_collections WHERE id=$1`, collectionID).Scan(&owner)

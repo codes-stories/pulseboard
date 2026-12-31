@@ -34,6 +34,8 @@ import { PerformanceModal } from "./performance-modal";
 import { ActivityRail } from "./activity-rail";
 import { SnapshotModal } from "./snapshot-modal";
 import { Camera } from "lucide-react";
+import { CollabCenterModal } from "./collab-center-modal";
+import { Users as UsersIcon } from "lucide-react";
 import {
   deleteLocalCollection,
   deleteLocalItem,
@@ -193,6 +195,9 @@ export function ApiWorkspace() {
   const [autoSnapshot, setAutoSnapshot] = useState<boolean>(() => loadJSON<boolean>("pb-auto-snapshot", true));
   const [snapModalOpen, setSnapModalOpen] = useState(false);
   const [snapshots, setSnapshots] = useState<APISnapshot[]>(() => loadJSON<APISnapshot[]>("pb-local-snapshots", []));
+  const [collabCenterOpen, setCollabCenterOpen] = useState(false);
+  const [collabTab, setCollabTab] = useState<"orgs" | "sharing" | "live" | "kafka">("sharing");
+  const [liveOverrideInfo, setLiveOverrideInfo] = useState<{ version: number; by: string } | null>(null);
   const [shareOpen, setShareOpen] = useState(false);
   const [shareIncludeCreds, setShareIncludeCreds] = useState(false);
   const [shareIncludeResp, setShareIncludeResp] = useState(true);
@@ -820,6 +825,74 @@ export function ApiWorkspace() {
     </div>
   );
 
+  const applyLiveOverrideBody = useCallback((body: string, method: string, url: string) => {
+    setRequest((prev) => ({
+      ...prev,
+      body: { ...prev.body, text: body },
+      method: (method || prev.method) as RequestState["method"],
+      url: url || prev.url,
+    }));
+  }, []);
+
+  const handleLiveOverrideMeta = useCallback((version: number, byName: string) => {
+    setLiveOverrideInfo({ version, by: byName });
+  }, []);
+
+  async function persistCollectionToDB() {
+    try {
+      const existingRemote = collectionsQuery.data.find((c) => c.id === selectedCollectionID && !c.id.startsWith("local-col-"));
+      let colID = existingRemote?.id;
+      if (!colID) {
+        const created = await api.createCollection(activeCollectionName || "Shared Collection");
+        colID = created.id;
+      }
+      setSelectedCollectionID(colID);
+      const localOnly = localItems.filter((i) => i.collection_id === (selectedCollectionID || ""));
+      for (const li of localOnly) {
+        await api.createCollectionItem(colID!, {
+          name: li.name, method: li.method, url: li.url, headers: li.headers, body: li.body,
+          save_payload: li.save_payload, save_responses: li.save_responses,
+        });
+      }
+      await loadCollectionItems(colID!);
+      queryClient.invalidateQueries({ queryKey: ["api-collections"] });
+      toast.success("Collection persisted to PostgreSQL DB");
+    } catch (e) {
+      toast.error(message(e));
+    }
+  }
+
+  async function persistItemToDB() {
+    if (!authenticated) {
+      toast.error("Sign in first to persist requests to the DB");
+      return;
+    }
+    try {
+      if (activeItem && !activeItem.id.startsWith("local-item-")) {
+        await api.updateCollectionItem(activeItem.id, {
+          name: activeItem.name, method: request.method, url: request.url,
+          headers: headersObject(request.headers), body: request.body.text,
+          save_payload: savePayload, save_responses: saveResponses,
+        });
+      } else {
+        await persistCollectionToDB();
+        const colID = collectionsQuery.data.find((c) => !c.id.startsWith("local-col-"))?.id ?? selectedCollectionID;
+        if (colID) {
+          await api.createCollectionItem(colID, {
+            name: testName || `API ${request.method}`, method: request.method, url: request.url,
+            headers: headersObject(request.headers), body: request.body.text,
+            save_payload: savePayload, save_responses: saveResponses,
+          });
+          await loadCollectionItems(colID);
+        }
+      }
+      queryClient.invalidateQueries({ queryKey: ["api-collections"] });
+      toast.success("Request saved to PostgreSQL DB");
+    } catch (e) {
+      toast.error(message(e));
+    }
+  }
+
   async function openSnapshots() {
     setSnapModalOpen(true);
     if (authenticated && backendReachable) {
@@ -1027,6 +1100,17 @@ export function ApiWorkspace() {
               Auto
             </label>
           </button>
+          <button
+            className="btn btn-secondary text-xs"
+            type="button"
+            title="Organisations, sharing (public/private/allowed users), Live Demo Sync & Kafka events"
+            onClick={() => {
+              setCollabTab("sharing");
+              setCollabCenterOpen(true);
+            }}
+          >
+            <UsersIcon className="h-3.5 w-3.5" /> Team &amp; Share
+          </button>
           <button className="btn btn-ghost text-xs" type="button" title="Generate similar payloads" onClick={() => void generate()} disabled={aiLoading}>
             {aiLoading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
             <span className="hidden 2xl:inline">AI examples</span>
@@ -1034,6 +1118,15 @@ export function ApiWorkspace() {
         </div>
       </div>
 
+      {liveOverrideInfo ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/25 bg-amber-500/10 px-3 py-1.5 text-[11px] text-amber-800 dark:text-amber-200">
+          <span>Live demo edit received from <strong>{liveOverrideInfo.by}</strong> (v{liveOverrideInfo.version}) — your Body is updated in the editor only; saved DB template is unchanged until you Save.</span>
+          <div className="flex gap-1.5">
+            <button type="button" className="rounded bg-amber-500 px-2 py-0.5 text-[10px] font-bold text-gray-950 hover:bg-amber-400" onClick={() => void persistItemToDB()}>Commit to DB</button>
+            <button type="button" className="rounded border border-amber-500/30 px-2 py-0.5 text-[10px] font-semibold" onClick={() => setLiveOverrideInfo(null)}>Dismiss</button>
+          </div>
+        </div>
+      ) : null}
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto lg:flex-row lg:overflow-hidden">
         <div className="hidden h-full shrink-0 lg:block">
@@ -1189,6 +1282,20 @@ export function ApiWorkspace() {
           />
         </div>
       </div>
+
+      <CollabCenterModal
+        key={`${String(collabCenterOpen)}-${collabTab}`}
+        open={collabCenterOpen}
+        initialTab={collabTab}
+        onClose={() => setCollabCenterOpen(false)}
+        authenticated={authenticated}
+        collection={collectionsQuery.data.find((c) => c.id === selectedCollectionID)}
+        request={request}
+        onLoadLiveBody={applyLiveOverrideBody}
+        onLiveOverrideApplied={handleLiveOverrideMeta}
+        onPersistCollection={persistCollectionToDB}
+        onPersistItem={persistItemToDB}
+      />
 
       {snapModalOpen ? (
         <SnapshotModal

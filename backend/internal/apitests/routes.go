@@ -68,6 +68,12 @@ func (m *Module) CollectionRoutes() http.Handler {
 	r.Delete("/{collectionID}/members/{memberUserID}", m.handler.RemoveCollaborator)
 	r.Get("/{collectionID}/audit", m.handler.ListAuditEvents)
 	r.Get("/{collectionID}/snapshots", m.handler.ListSnapshots)
+	r.Put("/{collectionID}/sharing", m.handler.UpdateCollectionSharing)
+	r.Get("/{collectionID}/live/{itemID}", m.handler.GetLiveOverride)
+	r.Put("/{collectionID}/live/{itemID}", m.handler.PutLiveOverride)
+	r.Post("/{collectionID}/live/{itemID}/commit", m.handler.CommitLiveOverride)
+	r.Delete("/{collectionID}/live/{itemID}", m.handler.ClearLiveOverride)
+	r.Get("/{collectionID}/live-stream", m.handler.StreamLiveRoom)
 
 	return r
 }
@@ -95,6 +101,22 @@ func (m *Module) SharesRoutes(jwtSecret string) http.Handler {
 	r.With(authmw.RequireUser(jwtSecret)).Post("/", m.handler.CreateShare)
 	r.With(authmw.RequireUser(jwtSecret)).Delete("/{token}", m.handler.RevokeShare)
 	r.Get("/{token}", m.handler.GetPublicShare)
+	return r
+}
+
+func (m *Module) OrgRoutes() http.Handler {
+	r := chi.NewRouter()
+	r.Get("/", m.handler.ListOrganizations)
+	r.Post("/", m.handler.CreateOrganization)
+	r.Get("/{orgID}/members", m.handler.ListOrgMembers)
+	r.Post("/{orgID}/members", m.handler.AddOrgMember)
+	return r
+}
+
+func (m *Module) KafkaRoutes() http.Handler {
+	r := chi.NewRouter()
+	r.Get("/", m.handler.ListKafkaEvents)
+	r.Post("/publish", m.handler.PublishKafkaEvent)
 	return r
 }
 

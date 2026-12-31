@@ -161,6 +161,8 @@ func routes(pool *pgxpool.Pool, cfg *config.Config) http.Handler {
 		r.With(authmw.RequireUser(cfg.JWTSecret)).Mount("/api-collections", apitestsModule.CollectionRoutes())
 		r.Mount("/shares", apitestsModule.SharesRoutes(cfg.JWTSecret))
 		r.With(authmw.RequireUser(cfg.JWTSecret)).Mount("/snapshots", apitestsModule.SnapshotRoutes())
+		r.With(authmw.RequireUser(cfg.JWTSecret)).Mount("/orgs", apitestsModule.OrgRoutes())
+		r.With(authmw.RequireUser(cfg.JWTSecret)).Mount("/kafka-events", apitestsModule.KafkaRoutes())
 	})
 
 	// Swagger is only registered when explicitly enabled. When disabled the

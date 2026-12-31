@@ -6,6 +6,9 @@ import type {
   APICollection,
   APICollectionItem,
   APICollectionRun,
+  APIKafkaEvent,
+  APIOrganization,
+  LiveOverride,
   APIShare,
   APISnapshot,
   AuditEvent,
@@ -44,6 +47,10 @@ export class ApiError extends Error {
 let accessToken: string | null = null;
 let refreshInFlight: Promise<string | null> | null = null;
 let onUnauthorized: (() => Promise<boolean>) | null = null;
+
+export function getAccessToken(): string | null {
+  return accessToken;
+}
 
 export function setAccessToken(token: string | null): void {
   accessToken = token;
@@ -283,6 +290,50 @@ export function deleteCollectionItem(itemID: string): Promise<void> {
 
 export function listCollectionItemRuns(itemID: string, limit = 20): Promise<APICollectionRun[]> {
   return request<APICollectionRun[]>(`/api-collections/items/${encodeURIComponent(itemID)}/runs?limit=${limit}`);
+}
+
+export function updateCollectionSharing(collectionID: string, payload: { visibility: "private" | "org_public" | "public"; org_id?: string | null; allowed_users?: Array<{ email: string; role: string }> }): Promise<{ ok: boolean }> {
+  return request<{ ok: boolean }>(`/api-collections/${encodeURIComponent(collectionID)}/sharing`, { method: "PUT", body: payload });
+}
+
+export function listOrganizations(): Promise<APIOrganization[]> {
+  return request<APIOrganization[]>("/orgs");
+}
+
+export function createOrganization(name: string, teamName = ""): Promise<APIOrganization> {
+  return request<APIOrganization>("/orgs", { method: "POST", body: { name, team_name: teamName } });
+}
+
+export function listOrgMembers(orgID: string): Promise<Array<{ user_id: string; name: string; email: string; role: string; team_name: string }>> {
+  return request<Array<{ user_id: string; name: string; email: string; role: string; team_name: string }>>(`/orgs/${encodeURIComponent(orgID)}/members`);
+}
+
+export function addOrgMember(orgID: string, email: string, role: string, teamName = ""): Promise<void> {
+  return request<void>(`/orgs/${encodeURIComponent(orgID)}/members`, { method: "POST", body: { email, role, team_name: teamName } });
+}
+
+export function putLiveOverride(collectionID: string, itemKey: string, payload: { body: string; headers: Record<string, string>; method: string; url: string }): Promise<LiveOverride> {
+  return request<LiveOverride>(`/api-collections/${encodeURIComponent(collectionID)}/live/${encodeURIComponent(itemKey)}`, { method: "PUT", body: payload });
+}
+
+export function getLiveOverride(collectionID: string, itemKey: string): Promise<{ override: LiveOverride | null }> {
+  return request<{ override: LiveOverride | null }>(`/api-collections/${encodeURIComponent(collectionID)}/live/${encodeURIComponent(itemKey)}`);
+}
+
+export function commitLiveOverride(collectionID: string, itemKey: string): Promise<APICollectionItem> {
+  return request<APICollectionItem>(`/api-collections/${encodeURIComponent(collectionID)}/live/${encodeURIComponent(itemKey)}/commit`, { method: "POST" });
+}
+
+export function clearLiveOverride(collectionID: string, itemKey: string): Promise<void> {
+  return request<void>(`/api-collections/${encodeURIComponent(collectionID)}/live/${encodeURIComponent(itemKey)}`, { method: "DELETE" });
+}
+
+export function publishKafkaEvent(payload: { collection_id?: string; topic: string; key: string; payload: unknown }): Promise<{ event: APIKafkaEvent; published: boolean; note: string }> {
+  return request<{ event: APIKafkaEvent; published: boolean; note: string }>("/kafka-events/publish", { method: "POST", body: payload });
+}
+
+export function listKafkaEvents(collectionID?: string, limit = 30): Promise<APIKafkaEvent[]> {
+  return request<APIKafkaEvent[]>(`/kafka-events?limit=${limit}${collectionID ? `&collection_id=${encodeURIComponent(collectionID)}` : ""}`);
 }
 
 export function listCollaborators(collectionID: string): Promise<CollectionMemberInfo[]> {
