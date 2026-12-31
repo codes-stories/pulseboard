@@ -5,11 +5,11 @@ SHELL := /bin/bash
 .DEFAULT_GOAL := help
 
 BACKEND_DIR := backend
-FRONTEND_DIR := pluseboard-monitoring
+FRONTEND_DIR := pulseboard_monitoring
 AGENT_DIR := pulse_agent
 MIGRATIONS_DIR := $(BACKEND_DIR)/migrations
 BACKEND_ENV := $(BACKEND_DIR)/.env
-GO_REQUIRED_VERSION := 1.26.3
+GO_REQUIRED_VERSION := 1.27.5
 ERLANG_MINIMUM_VERSION := 24
 
 # Keep Go build/cache files inside the workspace so sandboxed runs and local
@@ -54,8 +54,8 @@ check-erlang-version:
 	awk -v minimum="$(ERLANG_MINIMUM_VERSION)" '{ if ($$1 + 0 < minimum) { exit 1 } }' || \
 	( echo "Error: Erlang/OTP $(ERLANG_MINIMUM_VERSION) or newer is required"; exit 1 )
 .PHONY: run-agent start-agent
-run-agent start-agent: ## Compile and start the Erlang pulse agent shell.
-	check-erlang-version && cd $(AGENT_DIR) && rebar3 compile && rebar3 shell
+run-agent start-agent: check-erlang-version ## Compile and start the Erlang pulse agent shell.
+	cd $(AGENT_DIR) && rebar3 compile && rebar3 shell
 ###################################################
 
 .PHONY: status-api

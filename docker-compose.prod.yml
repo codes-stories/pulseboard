@@ -9,7 +9,7 @@ services:
   # ──────────────────────────────────────────────────────────────────────────
 
   postgres:
-    image: postgres:15-alpine
+    image: postgres:17-alpine
     container_name: pulseboard-postgres
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-pulseboard}
@@ -174,7 +174,7 @@ services:
 
   frontend:
     build:
-      context: ./pluseboard-monitoring
+      context: ./pulseboard_monitoring
       dockerfile: Dockerfile
     container_name: pulseboard-frontend
     ports:
