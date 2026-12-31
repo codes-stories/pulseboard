@@ -111,6 +111,7 @@ export interface ProxyResponse {
   body: string;
   duration_ms: number;
   truncated?: boolean;
+  origin_ip?: string;
   timing?: {
     queue_ms: number;
     dns_ms: number;
@@ -213,6 +214,70 @@ export interface SaveCollectionItemRequest {
   body: string;
   save_payload?: boolean;
   save_responses?: boolean;
+}
+
+export interface CollectionMemberInfo {
+  user_id: string;
+  name: string;
+  email: string;
+  role: "owner" | "admin" | "editor" | "viewer";
+  created_at: string;
+}
+
+export interface AuditEvent {
+  id: string;
+  collection_id?: string;
+  item_id?: string;
+  actor_user_id?: string;
+  actor_label: string;
+  action: string;
+  method?: string;
+  target_url?: string;
+  target_domain?: string;
+  source_ip?: string;
+  status_code?: number;
+  duration_ms?: number;
+  created_at: string;
+}
+
+export interface APIShare {
+  token: string;
+  created_by: string;
+  include_credentials: boolean;
+  include_response: boolean;
+  expires_at?: string;
+  revoked_at?: string;
+  view_count: number;
+  snapshot: {
+    method: string;
+    url: string;
+    headers: Record<string, string>;
+    body?: unknown;
+    response?: { status: number; headers: Record<string, string>; body: string; duration_ms: number };
+  };
+  created_at: string;
+}
+
+export interface APISnapshot {
+  id: string;
+  digest: string;
+  collection_id?: string;
+  item_id?: string;
+  user_id?: string;
+  user_label: string;
+  method: HTTPMethod | string;
+  url: string;
+  query_params: Record<string, string>;
+  headers: Record<string, string>;
+  request_body: string;
+  response_status?: number;
+  response_time_ms?: number;
+  response_body_preview: string;
+  response_saved: boolean;
+  origin_ip?: string;
+  client_ip?: string;
+  environment?: string;
+  created_at: string;
 }
 
 // ---- Agent Logs ----

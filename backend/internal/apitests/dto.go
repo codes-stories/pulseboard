@@ -24,6 +24,7 @@ type ProxyResponse struct {
 	DurationMS int64             `json:"duration_ms"`
 	Truncated  bool              `json:"truncated,omitempty"`
 	Timing     *ProxyTiming      `json:"timing,omitempty"`
+	OriginIP   string            `json:"origin_ip,omitempty"`
 }
 
 // ProxyTiming breaks down end-to-end latency (Chrome DevTools Timing style).

@@ -5,7 +5,8 @@ import {
   Activity, Bell, ChevronLeft, ChevronRight, FolderKanban, History as HistoryIcon,
   Settings, ShieldCheck, SlidersHorizontal, UserCircle, Users,
 } from "lucide-react";
-import type { User } from "@/lib/types";
+import type { AuditEvent, CollectionMemberInfo, User } from "@/lib/types";
+import * as api from "@/lib/api";
 
 export interface OnlineMember {
   client_id: string;
@@ -87,6 +88,22 @@ export function ActivityRail({
   const teamHydratedRef = useRef(false);
   const [online, setOnline] = useState<OnlineMember[]>([]);
   const [demoPeers, setDemoPeers] = useState(false);
+  const [serverMembers, setServerMembers] = useState<CollectionMemberInfo[]>([]);
+  const [auditEvents, setAuditEvents] = useState<AuditEvent[]>([]);
+  const [inviteMsg, setInviteMsg] = useState("");
+  const isRemoteCollection = Boolean(selectedCollectionID && !selectedCollectionID.startsWith("local-col-"));
+  const useServerData = authenticated && isRemoteCollection;
+
+  useEffect(() => {
+    if (!useServerData || !flyoutOpen) return;
+    if (section === "collaborators") {
+      api.listCollaborators(selectedCollectionID).then(setServerMembers).catch(() => setServerMembers([]));
+    }
+    if (section === "activity" || section === "overview") {
+      api.listAuditEvents(selectedCollectionID, 30).then(setAuditEvents).catch(() => setAuditEvents([]));
+    }
+  }, [useServerData, flyoutOpen, section, selectedCollectionID]);
+
   const [collaborators, setCollaborators] = useState<Collaborator[]>(() => {
     try {
       const raw = window.localStorage.getItem(LS_COLLAB);
@@ -354,6 +371,18 @@ export function ActivityRail({
                     );
                   })}
                 </div>
+                {useServerData && auditEvents.length > 0 ? (
+                  <div className="space-y-1.5">
+                    <p className="text-xs font-bold">Server audit trail ({auditEvents.length})</p>
+                    {auditEvents.slice(0, 15).map((ev) => (
+                      <div key={ev.id} className="rounded-md border border-[color:var(--border)] px-2.5 py-1.5 text-[11px]">
+                        <p className="font-semibold">{ev.actor_label} <span className="font-mono font-normal text-amber-600">· {ev.action}</span></p>
+                        {ev.target_url ? <p className="truncate font-mono text-[10px] text-[color:var(--muted)]">{ev.method} {ev.target_url}</p> : null}
+                        <p className="text-[10px] text-[color:var(--faint)]">{new Date(ev.created_at).toLocaleString()} {ev.status_code ? `· ${ev.status_code}` : ""}</p>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
                 <div className="rounded-lg border border-[color:var(--border)] p-3 text-[11px] text-[color:var(--muted)]">
                   <p className="mb-2 font-bold text-[color:var(--text)]">Collection policy</p>
                   <div className="space-y-1.5">
@@ -373,8 +402,28 @@ export function ActivityRail({
             {section === "collaborators" ? (
               <div className="space-y-4">
                 <div className="space-y-1.5">
-                  <p className="text-xs font-bold">Team members ({collaborators.length})</p>
-                  {collaborators.map((m) => (
+                  <p className="text-xs font-bold">Team members ({useServerData ? serverMembers.length : collaborators.length})</p>
+                  {useServerData && (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/8 p-2.5">
+                        <div className="min-w-0">
+                          <p className="truncate text-xs font-bold">{user?.name || "You"}</p>
+                          <p className="truncate text-[10px] text-[color:var(--muted)]">Collection owner</p>
+                        </div>
+                        <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-700">Owner</span>
+                      </div>
+                      {serverMembers.filter((m) => m.user_id !== user?.id && m.role !== "owner").map((m) => (
+                        <div key={m.user_id} className="flex items-center justify-between gap-2 rounded-lg border border-[color:var(--border)] p-2.5">
+                          <div className="min-w-0">
+                            <p className="truncate text-xs font-bold">{m.name}</p>
+                            <p className="truncate text-[10px] text-[color:var(--muted)]">{m.email}</p>
+                          </div>
+                          <span className="rounded bg-[color:var(--card-soft)] px-2 py-0.5 text-[10px] font-semibold capitalize">{m.role}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {!useServerData && collaborators.map((m) => (
                     <div key={m.id} className="flex items-center justify-between gap-2 rounded-lg border border-[color:var(--border)] p-2.5">
                       <div className="min-w-0">
                         <p className="truncate text-xs font-bold">{m.name}</p>
@@ -409,6 +458,21 @@ export function ActivityRail({
                       className="btn btn-primary w-full justify-center text-xs"
                       disabled={!inviteEmail.includes("@")}
                       onClick={() => {
+                        if (useServerData) {
+                          setInviteMsg("Inviting…");
+                          api.addCollaborator(selectedCollectionID, inviteEmail.trim(), inviteRole)
+                            .then(() => api.listCollaborators(selectedCollectionID))
+                            .then((list) => {
+                              setServerMembers(list);
+                              setInviteMsg("Collaborator added on server.");
+                              setInviteEmail("");
+                              setInviteTeam("");
+                            })
+                            .catch((err: unknown) => {
+                              setInviteMsg(err instanceof Error ? err.message : "Invite failed (must be an existing registered user; admin role required).");
+                            });
+                          return;
+                        }
                         setCollaborators((prev) => [
                           ...prev,
                           { id: `c-${Date.now()}`, name: inviteEmail.split("@")[0], email: inviteEmail.trim(), team: inviteTeam.trim() || "Cross-team", role: inviteRole },
@@ -420,7 +484,8 @@ export function ActivityRail({
                       Add to collection
                     </button>
                   </div>
-                  {!authenticated ? <p className="mt-2 text-[10px] text-[color:var(--faint)]">Member roles stored locally now; server RBAC syncs once signed in.</p> : null}
+                  {inviteMsg ? <p className="mt-2 text-[10px] font-semibold text-amber-600">{inviteMsg}</p> : null}
+                  {!useServerData ? <p className="mt-2 text-[10px] text-[color:var(--faint)]">Member roles stored locally (sign in & select a cloud collection to invite registered users with server RBAC).</p> : null}
                 </div>
               </div>
             ) : null}

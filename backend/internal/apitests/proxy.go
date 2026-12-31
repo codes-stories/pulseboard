@@ -137,20 +137,33 @@ func (s *Service) SendRequest(ctx context.Context, req ProxyRequest) (*ProxyResp
 
 	start := time.Now()
 	var dnsStart, dnsDone, connStart, connDone, tlsStart, tlsDone, firstByte time.Time
+	var connectedAddr string
 	traceCtx := ctx
+	trace := &httptrace.ClientTrace{
+		ConnectDone: func(_, addr string, _ error) {
+			if addr != "" {
+				connectedAddr = addr
+			}
+		},
+	}
 	if req.CollectTiming {
-		trace := &httptrace.ClientTrace{
+		trace = &httptrace.ClientTrace{
+			ConnectDone: func(_, addr string, _ error) {
+				connDone = time.Now()
+				if addr != "" {
+					connectedAddr = addr
+				}
+			},
 			DNSStart:             func(httptrace.DNSStartInfo) { dnsStart = time.Now() },
 			DNSDone:              func(httptrace.DNSDoneInfo) { dnsDone = time.Now() },
 			ConnectStart:         func(string, string) { connStart = time.Now() },
-			ConnectDone:          func(string, string, error) { connDone = time.Now() },
 			TLSHandshakeStart:    func() { tlsStart = time.Now() },
 			TLSHandshakeDone:     func(tls.ConnectionState, error) { tlsDone = time.Now() },
 			GotFirstResponseByte: func() { firstByte = time.Now() },
 		}
-		traceCtx = httptrace.WithClientTrace(ctx, trace)
-		httpRequest = httpRequest.WithContext(traceCtx)
 	}
+	traceCtx = httptrace.WithClientTrace(ctx, trace)
+	httpRequest = httpRequest.WithContext(traceCtx)
 	response, err := client.Do(httpRequest)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
@@ -191,6 +204,7 @@ func (s *Service) SendRequest(ctx context.Context, req ProxyRequest) (*ProxyResp
 		Body:       string(responseBody),
 		DurationMS: durationMS,
 		Truncated:  truncated,
+		OriginIP:   strings.Split(connectedAddr, ":")[0],
 	}
 	if req.CollectTiming {
 		ms := func(d time.Duration) int64 {

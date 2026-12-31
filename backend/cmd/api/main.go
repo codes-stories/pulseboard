@@ -159,6 +159,8 @@ func routes(pool *pgxpool.Pool, cfg *config.Config) http.Handler {
 		r.Mount("/tools", apitestsModule.ToolRoutes(cfg.JWTSecret))
 		r.With(authmw.RequireUser(cfg.JWTSecret)).Mount("/api-tests", apitestsModule.Routes())
 		r.With(authmw.RequireUser(cfg.JWTSecret)).Mount("/api-collections", apitestsModule.CollectionRoutes())
+		r.Mount("/shares", apitestsModule.SharesRoutes(cfg.JWTSecret))
+		r.With(authmw.RequireUser(cfg.JWTSecret)).Mount("/snapshots", apitestsModule.SnapshotRoutes())
 	})
 
 	// Swagger is only registered when explicitly enabled. When disabled the

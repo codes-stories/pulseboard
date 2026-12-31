@@ -138,7 +138,7 @@ func (r *Repository) UpdateItem(ctx context.Context, item *APICollectionItem) er
 	}
 	res, err := r.db.Exec(ctx, `UPDATE api_collection_items
 		SET name=$3, method=$4, url=$5, headers=$6, body=$7, save_payload=$8, save_responses=$9, updated_at=now()
-		WHERE id=$1 AND user_id=$2`,
+		WHERE id=$1`,
 		item.ID, item.UserID, item.Name, item.Method, item.URL, item.Headers, item.Body, item.SavePayload, item.SaveResponses)
 	if err != nil {
 		return err
@@ -212,4 +212,32 @@ func scanItem(row pgx.Row) (*APICollectionItem, error) {
 	}
 	item.Headers = headers
 	return &item, nil
+}
+
+func (r *Repository) GetItemAnyUser(ctx context.Context, id string) (*APICollectionItem, error) {
+	if err := r.available(); err != nil {
+		return nil, err
+	}
+	row := r.db.QueryRow(ctx, `SELECT `+itemColumns+` FROM api_collection_items WHERE id = $1`, id)
+	return scanItem(row)
+}
+
+func (r *Repository) ListItemsAnyUser(ctx context.Context, collectionID string) ([]APICollectionItem, error) {
+	if err := r.available(); err != nil {
+		return nil, err
+	}
+	rows, err := r.db.Query(ctx, `SELECT `+itemColumns+` FROM api_collection_items WHERE collection_id = $1 ORDER BY updated_at DESC`, collectionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]APICollectionItem, 0)
+	for rows.Next() {
+		item, err := scanItem(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *item)
+	}
+	return out, rows.Err()
 }

@@ -184,3 +184,109 @@ func (h *Handler) RecordRun(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusCreated, run)
 }
+
+func (h *Handler) ListCollaborators(w http.ResponseWriter, r *http.Request) {
+	user, ok := authmw.UserFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "authentication required")
+		return
+	}
+	out, err := h.service.ListCollaborators(r.Context(), user.ID, chi.URLParam(r, "collectionID"))
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (h *Handler) AddCollaborator(w http.ResponseWriter, r *http.Request) {
+	user, ok := authmw.UserFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "authentication required")
+		return
+	}
+	var req struct {
+		Email string `json:"email"`
+		Role  string `json:"role"`
+	}
+	if err := decodeJSON(r, &req); err != nil || req.Email == "" {
+		writeError(w, http.StatusBadRequest, "valid email is required")
+		return
+	}
+	m, err := h.service.AddCollaboratorByEmail(r.Context(), user.ID, chi.URLParam(r, "collectionID"), req.Email, req.Role)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, m)
+}
+
+func (h *Handler) RemoveCollaborator(w http.ResponseWriter, r *http.Request) {
+	user, ok := authmw.UserFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "authentication required")
+		return
+	}
+	if err := h.service.RemoveCollaborator(r.Context(), user.ID, chi.URLParam(r, "collectionID"), chi.URLParam(r, "memberUserID")); err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *Handler) ListAuditEvents(w http.ResponseWriter, r *http.Request) {
+	user, ok := authmw.UserFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "authentication required")
+		return
+	}
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	out, err := h.service.ListAuditEvents(r.Context(), user.ID, chi.URLParam(r, "collectionID"), limit)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (h *Handler) CreateShare(w http.ResponseWriter, r *http.Request) {
+	user, ok := authmw.UserFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "authentication required")
+		return
+	}
+	var req CreateShareRequest
+	if err := decodeJSON(r, &req); err != nil || req.URL == "" || req.Method == "" {
+		writeError(w, http.StatusBadRequest, "method and url are required")
+		return
+	}
+	sh, err := h.service.CreateShare(r.Context(), user.ID, req)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, sh)
+}
+
+func (h *Handler) RevokeShare(w http.ResponseWriter, r *http.Request) {
+	user, ok := authmw.UserFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "authentication required")
+		return
+	}
+	if err := h.service.RevokeShare(r.Context(), user.ID, chi.URLParam(r, "token")); err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// GetPublicShare is mounted WITHOUT JWT so anyone with the token can view (up to limits/expiry).
+func (h *Handler) GetPublicShare(w http.ResponseWriter, r *http.Request) {
+	sh, err := h.service.GetSharePublic(r.Context(), chi.URLParam(r, "token"))
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, sh)
+}

@@ -32,11 +32,31 @@ func (s *Service) SaveCollection(ctx context.Context, userID string, req SaveCol
 	if err := s.repository.CreateCollection(ctx, c); err != nil {
 		return nil, err
 	}
+	s.ensureCollectionOwner(ctx, c.ID, userID)
+	s.LogAudit(ctx, c.ID, "", userID, "collection.create", "POST", "/api-collections", "", nil, nil, map[string]string{"name": c.Name})
 	return c, nil
 }
 
 func (s *Service) ListCollections(ctx context.Context, userID string) ([]APICollection, error) {
-	return s.repository.ListCollections(ctx, userID)
+	rows, err := s.repository.db.Query(ctx, `
+		SELECT DISTINCT c.id, c.user_id, c.name, c.description, c.created_at, c.updated_at
+		FROM api_collections c
+		LEFT JOIN api_collection_members m ON m.collection_id = c.id
+		WHERE c.user_id = $1 OR m.user_id = $1
+		ORDER BY c.updated_at DESC`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]APICollection, 0)
+	for rows.Next() {
+		var c APICollection
+		if err := rows.Scan(&c.ID, &c.UserID, &c.Name, &c.Description, &c.CreatedAt, &c.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
 }
 
 func (s *Service) UpdateCollection(ctx context.Context, userID, id string, req SaveCollectionRequest) (*APICollection, error) {
@@ -62,7 +82,7 @@ func (s *Service) DeleteCollection(ctx context.Context, userID, id string) error
 }
 
 func (s *Service) SaveItem(ctx context.Context, userID, collectionID string, req SaveCollectionItemRequest) (*APICollectionItem, error) {
-	if _, err := s.repository.GetCollection(ctx, collectionID, userID); err != nil {
+	if _, err := s.requireRole(ctx, collectionID, userID, "editor"); err != nil {
 		return nil, err
 	}
 	name, err := normalizeCollectionName(req.Name)
@@ -106,11 +126,15 @@ func (s *Service) SaveItem(ctx context.Context, userID, collectionID string, req
 	if err := s.repository.CreateItem(ctx, item); err != nil {
 		return nil, err
 	}
+	s.LogAudit(ctx, collectionID, item.ID, userID, "item.create", method, target, "", nil, nil, nil)
 	return item, nil
 }
 
 func (s *Service) ListItems(ctx context.Context, userID, collectionID string) ([]APICollectionItem, error) {
-	return s.repository.ListItems(ctx, collectionID, userID)
+	if _, err := s.requireRole(ctx, collectionID, userID, "viewer"); err != nil {
+		return nil, err
+	}
+	return s.repository.ListItemsAnyUser(ctx, collectionID)
 }
 
 func (s *Service) GetItem(ctx context.Context, userID, itemID string) (*APICollectionItem, error) {
@@ -118,8 +142,11 @@ func (s *Service) GetItem(ctx context.Context, userID, itemID string) (*APIColle
 }
 
 func (s *Service) UpdateItem(ctx context.Context, userID, itemID string, req SaveCollectionItemRequest) (*APICollectionItem, error) {
-	existing, err := s.repository.GetItem(ctx, itemID, userID)
+	existing, err := s.repository.GetItemAnyUser(ctx, itemID)
 	if err != nil {
+		return nil, err
+	}
+	if _, err := s.requireRole(ctx, existing.CollectionID, userID, "editor"); err != nil {
 		return nil, err
 	}
 	name, err := normalizeCollectionName(req.Name)
@@ -162,21 +189,37 @@ func (s *Service) UpdateItem(ctx context.Context, userID, itemID string, req Sav
 	if err := s.repository.UpdateItem(ctx, existing); err != nil {
 		return nil, err
 	}
+	s.LogAudit(ctx, existing.CollectionID, existing.ID, userID, "item.update", existing.Method, existing.URL, "", nil, nil, nil)
 	return existing, nil
 }
 
 func (s *Service) DeleteItem(ctx context.Context, userID, itemID string) error {
-	return s.repository.DeleteItem(ctx, itemID, userID)
+	existing, err := s.repository.GetItemAnyUser(ctx, itemID)
+	if err != nil {
+		return err
+	}
+	if _, err := s.requireRole(ctx, existing.CollectionID, userID, "editor"); err != nil {
+		return err
+	}
+	if err := s.repository.DeleteItem(ctx, itemID, existing.UserID); err != nil {
+		return err
+	}
+	s.LogAudit(ctx, existing.CollectionID, itemID, userID, "item.delete", existing.Method, existing.URL, "", nil, nil, nil)
+	return nil
 }
 
 // RecordRun stores a run snapshot with server-side timestamp ONLY when the
 // item's save_responses toggle is enabled. Returns (run, true, nil) when saved
 // and (nil, false, nil) when persistence was disabled by the toggle.
 func (s *Service) RecordRun(ctx context.Context, userID, itemID string, result *ProxyResponse) (*APICollectionRun, bool, error) {
-	item, err := s.repository.GetItem(ctx, itemID, userID)
+	item, err := s.repository.GetItemAnyUser(ctx, itemID)
 	if err != nil {
 		return nil, false, err
 	}
+	if _, err := s.requireRole(ctx, item.CollectionID, userID, "viewer"); err != nil {
+		return nil, false, err
+	}
+	s.LogAudit(ctx, item.CollectionID, item.ID, userID, "item.run", item.Method, item.URL, "", &result.Status, intPtr(int(result.DurationMS)), nil)
 	if !item.SaveResponses {
 		return nil, false, nil
 	}
@@ -207,10 +250,14 @@ func (s *Service) RecordRun(ctx context.Context, userID, itemID string, result *
 }
 
 func (s *Service) ListRuns(ctx context.Context, userID, itemID string, limit int) ([]APICollectionRun, error) {
-	if _, err := s.repository.GetItem(ctx, itemID, userID); err != nil {
+	item, err := s.repository.GetItemAnyUser(ctx, itemID)
+	if err != nil {
 		if errors.Is(err, ErrCollectionItemNotFound) {
 			return nil, ErrCollectionItemNotFound
 		}
+		return nil, err
+	}
+	if _, err := s.requireRole(ctx, item.CollectionID, userID, "viewer"); err != nil {
 		return nil, err
 	}
 	return s.repository.ListRuns(ctx, itemID, userID, limit)

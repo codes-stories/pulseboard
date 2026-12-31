@@ -6,7 +6,7 @@ import { toast } from "sonner";
 import { Check, Copy, Link2, Loader2, Lock, PanelLeft, Play, Save, Share2, ShieldCheck, Sparkles, X } from "lucide-react";
 import * as api from "@/lib/api";
 import { ApiError } from "@/lib/api";
-import type { APICollectionItem, APITest, HTTPMethod, PayloadExample, ProxyResponse } from "@/lib/types";
+import type { APICollectionItem, APISnapshot, APITest, HTTPMethod, PayloadExample, ProxyResponse } from "@/lib/types";
 import { useAuth } from "@/components/auth-provider";
 import type { HistoryEntry, KVRow, RequestState } from "./workspace-types";
 import {
@@ -32,6 +32,8 @@ import { applyEnvironmentToURL, DEFAULT_ENVIRONMENTS } from "./environment";
 import { METHODS } from "./helpers";
 import { PerformanceModal } from "./performance-modal";
 import { ActivityRail } from "./activity-rail";
+import { SnapshotModal } from "./snapshot-modal";
+import { Camera } from "lucide-react";
 import {
   deleteLocalCollection,
   deleteLocalItem,
@@ -188,6 +190,9 @@ export function ApiWorkspace() {
   const [envPreset, setEnvPreset] = useState("");
   const [collectTiming, setCollectTiming] = useState(false);
   const [perfModalOpen, setPerfModalOpen] = useState(false);
+  const [autoSnapshot, setAutoSnapshot] = useState<boolean>(() => loadJSON<boolean>("pb-auto-snapshot", true));
+  const [snapModalOpen, setSnapModalOpen] = useState(false);
+  const [snapshots, setSnapshots] = useState<APISnapshot[]>(() => loadJSON<APISnapshot[]>("pb-local-snapshots", []));
   const [shareOpen, setShareOpen] = useState(false);
   const [shareIncludeCreds, setShareIncludeCreds] = useState(false);
   const [shareIncludeResp, setShareIncludeResp] = useState(true);
@@ -205,6 +210,14 @@ export function ApiWorkspace() {
     mq.addEventListener("change", update);
     return () => mq.removeEventListener("change", update);
   }, []);
+
+  useEffect(() => {
+    try { window.localStorage.setItem("pb-auto-snapshot", JSON.stringify(autoSnapshot)); } catch { /* ignore */ }
+  }, [autoSnapshot]);
+
+  useEffect(() => {
+    try { window.localStorage.setItem("pb-local-snapshots", JSON.stringify(snapshots.slice(0, 30))); } catch { /* ignore */ }
+  }, [snapshots]);
 
   useEffect(() => {
     try {
@@ -262,6 +275,52 @@ export function ApiWorkspace() {
     });
   }, []);
 
+  const captureSnapshot = useCallback(async (snapshotReq: RequestState, result: ProxyResponse | null, silent = false) => {
+    const built = buildProxyRequest(snapshotReq);
+    const localPreview: APISnapshot = {
+      id: `local-snap-${Date.now()}`,
+      digest: `sha256:local-${Math.random().toString(16).slice(2)}${Math.random().toString(16).slice(2)}`,
+      user_label: user?.name || "You (local)",
+      method: built.method,
+      url: built.url,
+      query_params: Object.fromEntries(parseQueryIntoParams(built.url).map((r) => [r.key, r.value])),
+      headers: built.headers,
+      request_body: snapshotReq.body.type === "binary" ? "<binary file>" : snapshotReq.body.text,
+      response_status: result?.status,
+      response_time_ms: result ? Number(result.duration_ms) : undefined,
+      response_body_preview: snapshotReq.body.type === "none" && !saveResponses ? "" : result?.body?.slice(0, 4000) ?? "",
+      response_saved: saveResponses,
+      origin_ip: result?.origin_ip,
+      environment: envPreset || "default",
+      created_at: new Date().toISOString(),
+    };
+    if (authenticated && backendReachable) {
+      try {
+        const serverSnap = await api.createSnapshot({
+          collection_id: selectedCollectionID && !selectedCollectionID.startsWith("local-col-") ? selectedCollectionID : undefined,
+          item_id: activeItem && !activeItem.id.startsWith("local-item-") ? activeItem.id : undefined,
+          method: built.method,
+          url: built.url,
+          headers: built.headers,
+          request_body: snapshotReq.body.type === "binary" ? "<binary file>" : snapshotReq.body.text,
+          response_status: result?.status,
+          response_time_ms: result ? Number(result.duration_ms) : undefined,
+          response_body: result?.body,
+          origin_ip: result?.origin_ip,
+          environment: envPreset || "default",
+        });
+        setSnapshots((prev) => [serverSnap, ...prev.filter((s) => s.id !== serverSnap.id)].slice(0, 50));
+        if (!silent) toast.success("Snapshot captured on server (proof logged)");
+        return serverSnap;
+      } catch {
+        // fall through to local proof storage
+      }
+    }
+    setSnapshots((prev) => [localPreview, ...prev].slice(0, 50));
+    if (!silent) toast.success("Snapshot saved locally (sign in for server evidence log)");
+    return localPreview;
+  }, [user?.name, saveResponses, authenticated, backendReachable, selectedCollectionID, activeItem, envPreset]);
+
   const sendWith = useCallback(
     async (override: RequestState | null, forceTiming?: boolean) => {
       const current = override ?? requestRef.current;
@@ -302,6 +361,9 @@ export function ApiWorkspace() {
           { method: built.method, url: built.url, status: result.status, duration_ms: result.duration_ms, size: byteLength(result.body) },
           current,
         );
+        if (autoSnapshot) {
+          void captureSnapshot(current, result, true);
+        }
         if (activeItem) {
           api.recordCollectionRun(activeItem.id, result)
             .then(() => {
@@ -327,7 +389,7 @@ export function ApiWorkspace() {
         controllerRef.current = null;
       }
     },
-    [pushHistory, activeItem, saveResponses, queryClient, collectTiming],
+    [pushHistory, activeItem, saveResponses, queryClient, collectTiming, autoSnapshot, captureSnapshot],
   );
 
   const send = useCallback(() => {
@@ -758,6 +820,18 @@ export function ApiWorkspace() {
     </div>
   );
 
+  async function openSnapshots() {
+    setSnapModalOpen(true);
+    if (authenticated && backendReachable) {
+      try {
+        const remote = await api.listSnapshots({ limit: 50 });
+        setSnapshots(remote);
+      } catch {
+        // keep local snapshots
+      }
+    }
+  }
+
   const saveControl = (
     <div className="relative">
       <button
@@ -936,6 +1010,23 @@ export function ApiWorkspace() {
             <span className={`h-1.5 w-1.5 rounded-full ${backendReachable ? "bg-emerald-500" : "bg-amber-500"}`} />
             {backendReachable ? "Proxy online" : "Local mode"}
           </span>
+          <button
+            className={`btn text-xs ${autoSnapshot ? "btn-secondary" : "btn-ghost"}`}
+            type="button"
+            title="Snapshot proof log — auto-capture every run's full evidence with timestamp & digest"
+            onClick={() => void openSnapshots()}
+          >
+            <Camera className="h-3.5 w-3.5" />
+            <span className="hidden xl:inline">Snapshots</span>
+            <label
+              className="ml-1 hidden cursor-pointer items-center gap-1 border-l border-[color:var(--border)] pl-2 text-[10px] font-semibold text-emerald-600 sm:flex"
+              onClick={(e) => e.stopPropagation()}
+              title="Auto-snapshot every request (proof is recorded even when response saving is off)"
+            >
+              <input type="checkbox" checked={autoSnapshot} onChange={(e) => setAutoSnapshot(e.target.checked)} className="accent-emerald-600" />
+              Auto
+            </label>
+          </button>
           <button className="btn btn-ghost text-xs" type="button" title="Generate similar payloads" onClick={() => void generate()} disabled={aiLoading}>
             {aiLoading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
             <span className="hidden 2xl:inline">AI examples</span>
@@ -1099,6 +1190,14 @@ export function ApiWorkspace() {
         </div>
       </div>
 
+      {snapModalOpen ? (
+        <SnapshotModal
+          snapshots={snapshots}
+          loading={false}
+          onClose={() => setSnapModalOpen(false)}
+        />
+      ) : null}
+
       <PerformanceModal
         open={perfModalOpen}
         onClose={() => setPerfModalOpen(false)}
@@ -1174,7 +1273,7 @@ export function ApiWorkspace() {
               {shareLink ? (
                 <div className="rounded-md border border-emerald-500/30 bg-emerald-500/10 p-2.5">
                   <p className="mb-1.5 flex items-center gap-1 text-[0.72rem] font-semibold text-emerald-700">
-                    <ShieldCheck className="h-3.5 w-3.5" /> Self-contained snapshot link ready (decoded locally, works offline)
+                    <ShieldCheck className="h-3.5 w-3.5" /> {shareLink.includes('/share/') && !shareLink.includes('?shared=') ? 'Revocable server share link ready (7-day expiry)' : 'Self-contained snapshot link ready (works offline)'}
                   </p>
                   <div className="flex gap-2">
                     <input readOnly className="input-field font-mono text-[0.72rem]" value={shareLink} onFocus={(e) => e.currentTarget.select()} />
@@ -1205,15 +1304,39 @@ export function ApiWorkspace() {
                   type="button"
                   className="btn btn-primary text-sm"
                   onClick={() => {
-                    const payload = {
-                      v: 1,
-                      request: buildProxyRequestForShare(request, shareIncludeCreds),
-                      response: shareIncludeResp && response ? response : undefined,
-                    };
-                    const encoded = window.btoa(unescape(encodeURIComponent(JSON.stringify(payload)))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-                    const url = `${window.location.origin}/tools/api?shared=${encoded}`;
-                    setShareLink(url);
-                    copyText(url, "Share link");
+                    void (async () => {
+                      const built = buildProxyRequest(request);
+                      if (authenticated && backendReachable) {
+                        try {
+                          const share = await api.createServerShare({
+                            collection_id: selectedCollectionID && !selectedCollectionID.startsWith("local-col-") ? selectedCollectionID : undefined,
+                            method: built.method,
+                            url: built.url,
+                            headers: built.headers,
+                            body: built.body,
+                            include_credentials: shareIncludeCreds,
+                            include_response: shareIncludeResp,
+                            response: response ?? undefined,
+                            expires_in_hours: 168,
+                          });
+                          const serverUrl = `${window.location.origin}/share/${share.token}`;
+                          setShareLink(serverUrl);
+                          copyText(serverUrl, "Server share link");
+                          return;
+                        } catch (err) {
+                          toast.warning("Server share failed — generated self-contained link instead", { description: message(err) });
+                        }
+                      }
+                      const payload = {
+                        v: 1,
+                        request: buildProxyRequestForShare(request, shareIncludeCreds),
+                        response: shareIncludeResp && response ? response : undefined,
+                      };
+                      const encoded = window.btoa(unescape(encodeURIComponent(JSON.stringify(payload)))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+                      const url = `${window.location.origin}/tools/api?shared=${encoded}`;
+                      setShareLink(url);
+                      copyText(url, "Share link");
+                    })();
                   }}
                 >
                   <Link2 className="h-3.5 w-3.5" /> Generate & copy link

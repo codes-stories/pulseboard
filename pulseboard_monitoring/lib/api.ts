@@ -6,6 +6,10 @@ import type {
   APICollection,
   APICollectionItem,
   APICollectionRun,
+  APIShare,
+  APISnapshot,
+  AuditEvent,
+  CollectionMemberInfo,
   APITest,
   AuthResponse,
   CheckResult,
@@ -279,6 +283,65 @@ export function deleteCollectionItem(itemID: string): Promise<void> {
 
 export function listCollectionItemRuns(itemID: string, limit = 20): Promise<APICollectionRun[]> {
   return request<APICollectionRun[]>(`/api-collections/items/${encodeURIComponent(itemID)}/runs?limit=${limit}`);
+}
+
+export function listCollaborators(collectionID: string): Promise<CollectionMemberInfo[]> {
+  return request<CollectionMemberInfo[]>(`/api-collections/${encodeURIComponent(collectionID)}/members`);
+}
+
+export function addCollaborator(collectionID: string, email: string, role: string): Promise<CollectionMemberInfo> {
+  return request<CollectionMemberInfo>(`/api-collections/${encodeURIComponent(collectionID)}/members`, { method: "POST", body: { email, role } });
+}
+
+export function listAuditEvents(collectionID: string, limit = 50): Promise<AuditEvent[]> {
+  return request<AuditEvent[]>(`/api-collections/${encodeURIComponent(collectionID)}/audit?limit=${limit}`);
+}
+
+export interface CreateSharePayload {
+  collection_id?: string;
+  method: string;
+  url: string;
+  headers?: Record<string, string>;
+  body?: unknown;
+  include_credentials: boolean;
+  include_response: boolean;
+  response?: ProxyResponse;
+  expires_in_hours?: number;
+}
+
+export function createServerShare(payload: CreateSharePayload): Promise<APIShare> {
+  return request<APIShare>("/shares", { method: "POST", body: payload });
+}
+
+export function getPublicShare(token: string): Promise<APIShare> {
+  return request<APIShare>(`/shares/${encodeURIComponent(token)}`, { auth: false });
+}
+
+export interface CreateSnapshotInput {
+  collection_id?: string;
+  item_id?: string;
+  method: string;
+  url: string;
+  headers?: Record<string, string>;
+  request_body?: string;
+  response_status?: number;
+  response_time_ms?: number;
+  response_body?: string;
+  origin_ip?: string;
+  environment?: string;
+}
+
+export function createSnapshot(input: CreateSnapshotInput): Promise<APISnapshot> {
+  return request<APISnapshot>("/snapshots", { method: "POST", body: input });
+}
+
+export function listSnapshots(opts?: { collection_id?: string; item_id?: string; limit?: number }): Promise<APISnapshot[]> {
+  const params = new URLSearchParams();
+  if (opts?.collection_id) params.set("collection_id", opts.collection_id);
+  if (opts?.item_id) params.set("item_id", opts.item_id);
+  if (opts?.limit) params.set("limit", String(opts.limit));
+  const qs = params.toString();
+  return request<APISnapshot[]>(`/snapshots${qs ? `?${qs}` : ""}`);
 }
 
 export function recordCollectionRun(itemID: string, result: ProxyResponse): Promise<APICollectionRun | { saved: false }> {

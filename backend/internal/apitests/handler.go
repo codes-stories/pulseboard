@@ -260,6 +260,10 @@ func writeServiceError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, ErrInvalidInput):
 		writeError(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, ErrForbidden):
+		writeError(w, http.StatusForbidden, err.Error())
+	case errors.Is(err, ErrShareUnavailable), errors.Is(err, ErrMemberUserMissing):
+		writeError(w, http.StatusNotFound, err.Error())
 	case errors.Is(err, ErrTestNotFound), errors.Is(err, ErrCollectionNotFound), errors.Is(err, ErrCollectionItemNotFound):
 		writeError(w, http.StatusNotFound, err.Error())
 	default:

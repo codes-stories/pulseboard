@@ -63,6 +63,12 @@ func (m *Module) CollectionRoutes() http.Handler {
 	r.Get("/items/{itemID}/runs", m.handler.ListRuns)
 	r.Post("/items/{itemID}/runs", m.handler.RecordRun)
 
+	r.Get("/{collectionID}/members", m.handler.ListCollaborators)
+	r.Post("/{collectionID}/members", m.handler.AddCollaborator)
+	r.Delete("/{collectionID}/members/{memberUserID}", m.handler.RemoveCollaborator)
+	r.Get("/{collectionID}/audit", m.handler.ListAuditEvents)
+	r.Get("/{collectionID}/snapshots", m.handler.ListSnapshots)
+
 	return r
 }
 
@@ -80,5 +86,22 @@ func (m *Module) Routes() http.Handler {
 		r.Delete("/", m.handler.DeleteTest)
 	})
 
+	return r
+}
+
+// SharesRoutes exposes authenticated share creation/revocation and public share retrieval.
+func (m *Module) SharesRoutes(jwtSecret string) http.Handler {
+	r := chi.NewRouter()
+	r.With(authmw.RequireUser(jwtSecret)).Post("/", m.handler.CreateShare)
+	r.With(authmw.RequireUser(jwtSecret)).Delete("/{token}", m.handler.RevokeShare)
+	r.Get("/{token}", m.handler.GetPublicShare)
+	return r
+}
+
+func (m *Module) SnapshotRoutes() http.Handler {
+	r := chi.NewRouter()
+	r.Get("/", m.handler.ListSnapshots)
+	r.Post("/", m.handler.CreateSnapshot)
+	r.Get("/{snapshotID}", m.handler.GetSnapshot)
 	return r
 }
